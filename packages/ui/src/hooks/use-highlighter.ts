@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { createHighlighter, type Highlighter, type BundledLanguage } from 'shiki';
+import { bundledLanguages, getSingletonHighlighter, type Highlighter, type BundledLanguage } from 'shiki';
 
 const LANG_MAP: Record<string, BundledLanguage> = {
   ts: 'typescript',
@@ -142,36 +142,56 @@ const DARK_COLOR_REPLACEMENTS: Record<string, string> = {
   '#ff7b72': '#ff8985',
 };
 
-let highlighterPromise: Promise<Highlighter> | null = null;
+const languages = new Map<BundledLanguage, Promise<Highlighter>>();
 
-function getHighlighter(): Promise<Highlighter> {
-  if (!highlighterPromise) {
-    highlighterPromise = createHighlighter({
-      themes: ['github-light', 'github-dark-default'],
-      langs: ALL_LANGS,
-    });
+function loadLanguage(lang: BundledLanguage) {
+  const existing = languages.get(lang);
+  if (existing) return existing;
+
+  const loading = getSingletonHighlighter({
+    themes: ['github-light', 'github-dark-default'],
+    langs: [lang],
+  }).catch(error => {
+    languages.delete(lang);
+    throw error;
+  });
+  languages.set(lang, loading);
+  return loading;
+}
+
+export async function loadHighlighter(lang: BundledLanguage) {
+  const [highlighter, grammars] = await Promise.all([loadLanguage(lang), bundledLanguages[lang]()]);
+  const embedded = grammars.default.flatMap(grammar => grammar.embeddedLangsLazy ?? []);
+  if (embedded.length) {
+    // Svelte includes its template preprocessors without expanding Markdown inside documentation comments.
+    const optional = lang === 'svelte'
+      ? embedded.filter((name): name is BundledLanguage => Object.hasOwn(bundledLanguages, name))
+      : ALL_LANGS;
+    await Promise.allSettled(optional.map(loadLanguage));
   }
-  return highlighterPromise;
+  return highlighter;
 }
 
 export interface HighlightedTokens {
   tokens: { text: string; color?: string }[];
 }
 
-export function useHighlighter() {
-  const [highlighter, setHighlighter] = useState<Highlighter | null>(null);
+export function useHighlighter(filePath: string | null) {
+  const lang = filePath ? getLang(filePath) : null;
+  const [loaded, setLoaded] = useState<{ lang: BundledLanguage; highlighter: Highlighter } | null>(null);
+  const highlighter = loaded && loaded.lang === lang ? loaded.highlighter : null;
 
   useEffect(() => {
-    getHighlighter().then(setHighlighter);
-  }, []);
+    if (!lang) return;
+    let active = true;
+    loadHighlighter(lang).then(highlighter => {
+      if (active) setLoaded({ lang, highlighter });
+    }).catch(() => { /* Leave the file as plain text if its grammar is unavailable. */ });
+    return () => { active = false; };
+  }, [lang]);
 
-  const highlight = useCallback((code: string, filePath: string, theme: 'light' | 'dark'): HighlightedTokens[] | null => {
-    if (!highlighter) {
-      return null;
-    }
-
-    const lang = getLang(filePath);
-    if (!lang) {
+  const highlight = useCallback((code: string, theme: 'light' | 'dark'): HighlightedTokens[] | null => {
+    if (!highlighter || !lang) {
       return null;
     }
 
@@ -193,7 +213,7 @@ export function useHighlighter() {
     } catch {
       return null;
     }
-  }, [highlighter]);
+  }, [highlighter, lang]);
 
   return { highlight, ready: highlighter !== null };
 }
