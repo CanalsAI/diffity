@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { exec, execSilent } from './exec.js';
 import type { GitHubRemote, GitHubDetails } from './types.js';
+
+const execFileAsync = promisify(execFile);
 
 export function getRemote(): { owner: string; repo: string } | null {
   try {
@@ -30,17 +34,11 @@ export function detectRemote(): GitHubRemote | null {
   return remote;
 }
 
-export function fetchDetails(owner: string, repo: string): GitHubDetails | null {
-  if (!isCliInstalled() || !isAuthenticated()) {
-    return null;
-  }
-
-  const pr = getPr();
+export async function fetchDetails(): Promise<GitHubDetails | null> {
+  const pr = await getPr();
   if (!pr) {
     return null;
   }
-
-  const commentCount = getReviewCommentCount(owner, repo, pr.number);
 
   return {
     prNumber: pr.number,
@@ -48,7 +46,6 @@ export function fetchDetails(owner: string, repo: string): GitHubDetails | null 
     prUrl: pr.url,
     prCreatedAt: pr.createdAt,
     headSha: pr.headSha,
-    commentCount,
   };
 }
 
@@ -60,10 +57,10 @@ interface PrData {
   createdAt: string;
 }
 
-function getPr(): PrData | null {
+async function getPr(): Promise<PrData | null> {
   try {
-    const json = exec('gh pr view --json number,title,url,headRefOid,createdAt');
-    const data = JSON.parse(json);
+    const { stdout } = await execFileAsync('gh', ['pr', 'view', '--json', 'number,title,url,headRefOid,createdAt']);
+    const data = JSON.parse(stdout);
     if (data.number && data.url && data.headRefOid) {
       return {
         number: data.number,
@@ -79,13 +76,11 @@ function getPr(): PrData | null {
   }
 }
 
-function getReviewCommentCount(owner: string, repo: string, prNumber: number): number {
-  try {
-    const raw = exec(
-      `gh api repos/${owner}/${repo}/pulls/${prNumber}/comments --jq 'length'`,
-    );
-    return parseInt(raw, 10) || 0;
-  } catch {
-    return 0;
+export async function getReviewCommentCount(owner: string, repo: string, prNumber: number): Promise<number> {
+  const { stdout } = await execFileAsync('gh', ['api', `repos/${owner}/${repo}/pulls/${prNumber}`, '--jq', '.review_comments']);
+  const count = Number(stdout.trim());
+  if (!stdout.trim() || !Number.isSafeInteger(count) || count < 0) {
+    throw new Error('Invalid GitHub review comment count');
   }
+  return count;
 }

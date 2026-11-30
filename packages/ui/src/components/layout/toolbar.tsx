@@ -1,3 +1,5 @@
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { fetchReviewCommentCount, type GitHubDetails } from '../../lib/api';
 import { useState, useCallback, useMemo } from 'react';
 import type { ParsedDiff } from '@diffity/parser';
 import { getFilePath, isWorkingTreeRef } from '../../lib/diff-utils';
@@ -44,7 +46,7 @@ interface ToolbarProps {
   repoName: string | null;
   branch: string | null;
   description: string | null;
-  githubDetails?: { prNumber: number; prTitle: string; prUrl: string; prCreatedAt: string; headSha: string; commentCount: number } | null;
+  githubDetails?: GitHubDetails | null;
   sessionId?: string | null;
   onGitHubPulled?: () => void;
   searchQuery: string;
@@ -158,6 +160,19 @@ export function Toolbar(props: ToolbarProps) {
     onSearchNext,
     onSearchPrev,
   } = props;
+  const queryClient = useQueryClient();
+  const countKey = ['github-review-comment-count', githubDetails?.prUrl];
+  const commentCount = useQuery({
+    queryKey: countKey,
+    queryFn: githubDetails ? ({ signal }) => fetchReviewCommentCount(githubDetails.prNumber, signal) : skipToken,
+    staleTime: 60_000,
+  });
+
+  async function refreshCommentCount() {
+    await queryClient.cancelQueries({ queryKey: countKey, exact: true });
+    await queryClient.invalidateQueries({ queryKey: countKey, exact: true });
+  }
+
   const [showGitHub, setShowGitHub] = useState(false);
 
   const formatForCopy = useCallback(() => {
@@ -262,6 +277,9 @@ export function Toolbar(props: ToolbarProps) {
       {showGitHub && githubDetails && (
         <GitHubDialog
           details={githubDetails}
+          commentCount={commentCount.isError ? undefined : commentCount.data}
+          countFailed={commentCount.isError}
+          onPushed={refreshCommentCount}
           threads={threads}
           sessionId={sessionId ?? null}
           onPulled={() => onGitHubPulled?.()}

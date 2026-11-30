@@ -43,7 +43,6 @@ export interface GitHubDetails {
   prUrl: string;
   prCreatedAt: string;
   headSha: string;
-  commentCount: number;
 }
 
 export interface RepoInfo {
@@ -265,6 +264,10 @@ export async function fetchGitHubDetails(): Promise<GitHubDetails | null> {
     return null;
   }
   return res.json();
+}
+
+export function fetchReviewCommentCount(prNumber: number, signal: AbortSignal): Promise<number> {
+  return apiFetch(`/api/github/review-comment-count?pr=${prNumber}`, { signal });
 }
 
 export function pushCommentsToGitHub(comments: PrCommentPayload[]): Promise<PushCommentsResult> {

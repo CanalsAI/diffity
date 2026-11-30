@@ -15,6 +15,9 @@ dayjs.extend(relativeTime);
 
 interface GitHubDialogProps {
   details: GitHubDetails;
+  commentCount: number | undefined;
+  countFailed: boolean;
+  onPushed: () => void;
   threads: CommentThread[];
   sessionId: string | null;
   onPulled: () => void;
@@ -22,8 +25,7 @@ interface GitHubDialogProps {
 }
 
 export function GitHubDialog(props: GitHubDialogProps) {
-  const { details, threads, sessionId, onPulled, onClose } = props;
-  const [commentCount, setCommentCount] = useState(details.commentCount);
+  const { details, commentCount, countFailed, threads, sessionId, onPushed, onPulled, onClose } = props;
   const [pushing, setPushing] = useState(false);
   const [pulling, setPulling] = useState(false);
 
@@ -61,7 +63,7 @@ export function GitHubDialog(props: GitHubDialogProps) {
         const skippedMsg = result.skipped > 0 ? ` (${result.skipped} already existed)` : '';
         toast.success(`Pushed ${result.pushed} comment${result.pushed !== 1 ? 's' : ''} to PR${skippedMsg}`);
       }
-      setCommentCount(prev => prev + result.pushed);
+      if (result.pushed > 0) onPushed();
     } catch (err) {
       toast.error('Failed to push comments', {
         description: err instanceof Error ? err.message : 'Unknown error',
@@ -156,11 +158,13 @@ export function GitHubDialog(props: GitHubDialogProps) {
           <div className="flex items-center justify-between py-2.5 px-3 bg-bg-secondary rounded-lg">
             <div>
               <div className="text-xs font-medium text-text">
-                {commentCount} comment{commentCount !== 1 ? 's' : ''} on GitHub
+                {commentCount !== undefined
+                  ? `${commentCount} comment${commentCount !== 1 ? 's' : ''} on GitHub`
+                  : countFailed ? 'Comment count unavailable' : 'Loading comment count…'}
               </div>
               <div className="text-[11px] text-text-muted mt-0.5">Review comments on the PR</div>
             </div>
-            {commentCount > 0 && sessionId && (
+            {commentCount !== 0 && sessionId && (
               <button
                 onClick={handlePull}
                 disabled={pulling}

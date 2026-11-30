@@ -42,6 +42,7 @@ import {
 import {
   detectRemote as detectGitHubRemote,
   fetchDetails as fetchGitHubDetails,
+  getReviewCommentCount,
   pushComments as pushGitHubComments,
   pullComments as pullGitHubComments,
   type PrComment,
@@ -416,17 +417,22 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         }
 
         if (pathname === '/api/github/details') {
-          if (!githubRemote) {
-            sendJson(res, null);
+          sendJson(res, githubRemote ? await fetchGitHubDetails() : null);
+          return;
+        }
+
+        if (pathname === '/api/github/review-comment-count') {
+          const prNumber = Number(url.searchParams.get('pr'));
+          if (!githubRemote || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
+            sendError(res, 400, 'Expected a GitHub repository and PR number');
             return;
           }
-          const details = fetchGitHubDetails(githubRemote.owner, githubRemote.repo);
-          sendJson(res, details);
+          sendJson(res, await getReviewCommentCount(githubRemote.owner, githubRemote.repo, prNumber));
           return;
         }
 
         if (pathname === '/api/github/push-comments' && req.method === 'POST') {
-          const details = githubRemote ? fetchGitHubDetails(githubRemote.owner, githubRemote.repo) : null;
+          const details = githubRemote ? await fetchGitHubDetails() : null;
           if (!githubRemote || !details?.headSha) {
             sendError(res, 400, 'No GitHub PR detected');
             return;
@@ -462,7 +468,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendError(res, 400, 'No GitHub repo detected');
             return;
           }
-          const details = fetchGitHubDetails(githubRemote.owner, githubRemote.repo);
+          const details = await fetchGitHubDetails();
           if (!details) {
             sendError(res, 400, 'No GitHub PR detected');
             return;
