@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { exec, execSilent } from './exec.js';
 import type { GitHubRemote, GitHubDetails } from './types.js';
 
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
 
 export function getRemote(): { owner: string; repo: string } | null {
   try {
@@ -59,7 +59,7 @@ interface PrData {
 
 async function getPr(): Promise<PrData | null> {
   try {
-    const { stdout } = await run('gh', ['pr', 'view', '--json', 'number,title,url,headRefOid,createdAt']);
+    const { stdout } = await execFileAsync('gh', ['pr', 'view', '--json', 'number,title,url,headRefOid,createdAt']);
     const data = JSON.parse(stdout);
     if (data.number && data.url && data.headRefOid) {
       return {
@@ -77,7 +77,7 @@ async function getPr(): Promise<PrData | null> {
 }
 
 export async function getReviewCommentCount(owner: string, repo: string, prNumber: number): Promise<number> {
-  const { stdout } = await run('gh', ['api', `repos/${owner}/${repo}/pulls/${prNumber}`, '--jq', '.review_comments']);
+  const { stdout } = await execFileAsync('gh', ['api', `repos/${owner}/${repo}/pulls/${prNumber}`, '--jq', '.review_comments']);
   const count = Number(stdout.trim());
   if (!stdout.trim() || !Number.isSafeInteger(count) || count < 0) {
     throw new Error('Invalid GitHub review comment count');

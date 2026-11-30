@@ -419,17 +419,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         }
 
         if (pathname === '/api/github/details') {
-          if (!githubRemote) {
-            sendJson(res, null);
-            return;
-          }
-          const details = await fetchGitHubDetails();
-          if (details && url.searchParams.get('includeCommentCount') !== 'false') {
-            const commentCount = await getReviewCommentCount(githubRemote.owner, githubRemote.repo, details.prNumber).catch(() => 0);
-            sendJson(res, { ...details, commentCount });
-          } else {
-            sendJson(res, details);
-          }
+          sendJson(res, githubRemote ? await fetchGitHubDetails() : null);
           return;
         }
 

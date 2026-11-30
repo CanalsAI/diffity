@@ -280,7 +280,7 @@ export function Toolbar(props: ToolbarProps) {
         <GitHubDialog
           details={githubDetails}
           localCommentsStatus={localCommentsStatus}
-          commentCount={commentCount.data}
+          commentCount={commentCount.isError ? undefined : commentCount.data}
           countFailed={commentCount.isError}
           onPushed={refreshCommentCount}
           threads={threads}
