@@ -86,8 +86,6 @@ export function GitHubDialog(props: GitHubDialogProps) {
       } else if (result.pulled > 0) {
         toast.success(`Pulled ${result.pulled} comment${result.pulled !== 1 ? 's' : ''} from PR`);
         onPulled();
-      } else {
-        toast.info('No review comments to pull');
       }
     } catch (err) {
       toast.error('Failed to pull comments', {
