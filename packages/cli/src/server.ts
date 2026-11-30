@@ -658,6 +658,8 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         let filePath = join(uiDir, pathname === '/' ? 'index.html' : pathname);
         if (!existsSync(filePath)) {
           filePath = join(uiDir, 'index.html');
+        } else if (/^\/assets\/[^/]+-[\w-]{8}\.(?:js|css)$/.test(pathname)) {
+          res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
         }
         serveStatic(res, filePath);
       } catch (err) {
