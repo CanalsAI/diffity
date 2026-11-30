@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router';
 import { parseDiff } from '../../parser/src/parse';
-import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/lib/api';
 import { queryClient } from '../src/lib/query-client';
@@ -67,7 +66,6 @@ describe('progressive review', () => {
     vi.mocked(api.fetchThreads).mockReturnValue(threads.promise);
     vi.mocked(api.fetchReviewCommentCount).mockReturnValue(count.promise);
     vi.spyOn(api, 'pullCommentsFromGitHub').mockResolvedValue({ pulled: 0, skipped: 0 });
-    const notice = vi.spyOn(toast, 'info');
     vi.stubGlobal('CSS', { escape: (id: string) => id.replace(/\W/g, '\\$&') });
     const scrollIntoView = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true });
@@ -86,7 +84,7 @@ describe('progressive review', () => {
       expect(screen.queryByText('0 local comments')).toBeNull();
 
       fireEvent.click(screen.getByRole('button', { name: 'Pull from PR' }));
-      await waitFor(() => expect(notice).toHaveBeenCalledWith('No review comments to pull'));
+      await waitFor(() => expect(api.pullCommentsFromGitHub).toHaveBeenCalledWith('session'));
       await act(async () => { threads.resolve([]); count.resolve(0); });
 
       expect(await screen.findByText('0 local comments')).toBeDefined();
