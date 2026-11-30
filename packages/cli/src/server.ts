@@ -678,6 +678,9 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         let filePath = join(uiDir, pathname);
         if (pathname === '/' || /^\/diff\/*$/.test(pathname)) {
           filePath = join(filePath, 'index.html');
+          if (pathname !== '/' && !url.searchParams.get('ref')) {
+            res.setHeader('Link', '</api/info?ref=work>; rel=preload; as=fetch; crossorigin');
+          }
         }
         if (!existsSync(filePath)) {
           filePath = join(uiDir, 'index.html');
