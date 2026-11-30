@@ -259,7 +259,7 @@ export interface PrCommentPayload {
 }
 
 export async function fetchGitHubDetails(): Promise<GitHubDetails | null> {
-  const res = await fetch('/api/github/details?includeCommentCount=false');
+  const res = await fetch('/api/github/details');
   if (!res.ok) {
     return null;
   }
