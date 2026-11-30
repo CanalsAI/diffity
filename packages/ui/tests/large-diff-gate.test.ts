@@ -74,6 +74,31 @@ describe('diff loader', () => {
     expect((await load()).ref).toBe('work');
   });
 
+  it('can fetch the patch for an explicit ref before repo info returns', async () => {
+    let finishInfo!: (info: { root: string; hostname: string }) => void;
+    const info = new Promise(resolve => { finishInfo = resolve; });
+    ensureQueryData.mockImplementation(({ queryKey }) => queryKey[0] === 'repo-info' ? info : Promise.resolve({}));
+    fetchDiffSummary.mockResolvedValue({ fileCount: 1, threshold: 500 });
+
+    const loading = load('?ref=work');
+    await vi.waitFor(() => expect(ensureQueryData).toHaveBeenCalledWith(expect.objectContaining({
+      queryKey: ['diff', false, 'work'],
+    })));
+    finishInfo({ root: '/workspace', hostname: 'localhost' });
+
+    expect((await loading).largeDiff).toBeNull();
+    expect(localStorage.getItem('diffity-changes:localhost:/workspace')).toBe('work');
+  });
+
+  it('redirects a bare link before fetching the wrong summary or patch', async () => {
+    localStorage.setItem('diffity-changes:localhost:/workspace', 'staged');
+
+    await expect(load()).rejects.toMatchObject({ headers: new Headers({ Location: '/diff?ref=staged' }) });
+
+    expect(fetchDiffSummary).not.toHaveBeenCalled();
+    expect(ensureQueryData).toHaveBeenCalledOnce();
+  });
+
   it('honors explicit refs without replacing the working changes choice with a branch', async () => {
     fetchDiffSummary.mockResolvedValue({ fileCount: 0, threshold: 500 });
     localStorage.setItem('diffity-changes:localhost:/workspace', 'staged');
