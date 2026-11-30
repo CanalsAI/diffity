@@ -157,6 +157,11 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
     return diff;
   }
 
+  function readRefDiff(ref: string, extraArgs: string[] = []): ParsedDiff {
+    const baseRef = resolveBaseRef(ref);
+    return enrichWithLineCounts(parseDiff(resolveRef(ref, extraArgs)), baseRef);
+  }
+
   function getFullDiff(args: string[]): string {
     let raw = getDiff(args);
     if (includeUntracked) {
@@ -173,7 +178,10 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   // only resets when a file's actual content changes.
   function buildViewedHashByPath(ref: string | null): Map<string, string> {
     const raw = ref ? resolveRef(ref) : getFullDiff(diffArgs);
-    const parsed = parseDiff(raw);
+    return hashByPath(parseDiff(raw));
+  }
+
+  function hashByPath(parsed: ParsedDiff): Map<string, string> {
     const map = new Map<string, string>();
     for (const file of parsed.files) {
       map.set(filePathForFile(file), hashDiffFile(file));
@@ -183,6 +191,15 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
 
   function viewedRefKey(ref: string | null): string {
     return ref || effectiveRef || 'work';
+  }
+
+  function readViewed(ref: string | null, hashes: Map<string, string>) {
+    const records = getViewedRecords(viewedRefKey(ref));
+    const current = records.filter(record => hashes.get(record.filePath) === record.contentHash);
+    return {
+      viewed: current.map(record => record.filePath),
+      viewedAt: Object.fromEntries(current.map(record => [record.filePath, record.viewedAt])),
+    };
   }
 
   const githubRemote = detectGitHubRemote();
@@ -346,7 +363,19 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         if (pathname === '/api/diff/summary') {
           const ref = url.searchParams.get('ref') || effectiveRef || 'work';
           const fileCount = getDiffFiles(ref).length;
-          sendJson(res, { fileCount, threshold: LARGE_DIFF_FILE_THRESHOLD });
+          const summary = { fileCount, threshold: LARGE_DIFF_FILE_THRESHOLD };
+          if (url.searchParams.get('includeDiff') === 'true' && fileCount <= LARGE_DIFF_FILE_THRESHOLD) {
+            const diff = readRefDiff(ref);
+            let viewed;
+            try {
+              viewed = readViewed(ref, hashByPath(diff));
+            } catch {
+              // The client can retry optional viewed state through its normal query.
+            }
+            sendJson(res, { ...summary, diff, viewed });
+          } else {
+            sendJson(res, summary);
+          }
           return;
         }
 
@@ -354,23 +383,16 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const ref = url.searchParams.get('ref');
           const whitespace = url.searchParams.get('whitespace');
           const extraArgs = whitespace === 'hide' ? ['-w'] : [];
-          const baseRef = ref ? resolveBaseRef(ref) : 'HEAD';
 
           if (ref) {
-            sendJson(
-              res,
-              enrichWithLineCounts(
-                parseDiff(resolveRef(ref, extraArgs)),
-                baseRef,
-              ),
-            );
+            sendJson(res, readRefDiff(ref, extraArgs));
             return;
           }
 
           const args = whitespace === 'hide' ? [...diffArgs, '-w'] : diffArgs;
           sendJson(
             res,
-            enrichWithLineCounts(parseDiff(getFullDiff(args)), baseRef),
+            enrichWithLineCounts(parseDiff(getFullDiff(args)), 'HEAD'),
           );
           return;
         }
@@ -603,12 +625,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         if (pathname === '/api/viewed' && req.method === 'GET') {
           const ref = url.searchParams.get('ref');
           const hashByPath = buildViewedHashByPath(ref);
-          const records = getViewedRecords(viewedRefKey(ref));
-          const current = records.filter((record) => hashByPath.get(record.filePath) === record.contentHash);
-          sendJson(res, {
-            viewed: current.map((record) => record.filePath),
-            viewedAt: Object.fromEntries(current.map((record) => [record.filePath, record.viewedAt])),
-          });
+          sendJson(res, readViewed(ref, hashByPath));
           return;
         }
 

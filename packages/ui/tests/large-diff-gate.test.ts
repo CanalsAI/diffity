@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { ensureQueryData, setQueryData, fetchDiffSummary } = vi.hoisted(() => ({
+const { ensureQueryData, getQueryData, setQueryData, fetchDiffSummary } = vi.hoisted(() => ({
   ensureQueryData: vi.fn(),
+  getQueryData: vi.fn(),
   setQueryData: vi.fn(),
   fetchDiffSummary: vi.fn(),
 }));
 
-vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData } }));
+vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData, getQueryData } }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
   fetchDiffSummary,
@@ -38,6 +39,7 @@ describe('diff loader', () => {
   beforeEach(() => {
     ensureQueryData.mockReset();
     ensureQueryData.mockResolvedValue({ root: '/workspace', hostname: 'localhost' });
+    getQueryData.mockReset();
     setQueryData.mockReset();
     fetchDiffSummary.mockReset();
     const stored = new Map<string, string>();
@@ -175,6 +177,28 @@ describe('diff loader', () => {
 
     expect(result.largeDiff).toBeNull();
     expect(ensureQueryData).toHaveBeenCalledTimes(3);
+  });
+
+  it('seeds the patch and viewed queries from the size check on a cold open', async () => {
+    const diff = { files: [] };
+    const viewed = { viewed: [], viewedAt: {} };
+    fetchDiffSummary.mockResolvedValue({ fileCount: 0, threshold: 500, diff, viewed });
+
+    await load('?ref=work');
+
+    expect(fetchDiffSummary).toHaveBeenCalledWith('work', true, expect.any(AbortSignal));
+    expect(setQueryData).toHaveBeenCalledWith(['diff', false, 'work'], diff);
+    expect(setQueryData).toHaveBeenCalledWith(['viewed', 'work'], viewed);
+  });
+
+  it('checks the size without downloading a second patch for a cached diff', async () => {
+    getQueryData.mockReturnValue({ files: [] });
+    fetchDiffSummary.mockResolvedValue({ fileCount: 501, threshold: 500 });
+
+    const result = await load('?ref=work');
+
+    expect(fetchDiffSummary).toHaveBeenCalledWith('work', false, expect.any(AbortSignal));
+    expect(result.largeDiff).toEqual({ fileCount: 501, threshold: 500 });
   });
 
   it('loads the diff with no viewed files when the viewed-files request fails', async () => {
