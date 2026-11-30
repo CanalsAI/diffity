@@ -11,7 +11,7 @@ import {
 import { FileTreeItem } from './file-tree-item';
 
 interface FileTreeProps {
-  files: DiffFile[] | string[];
+  files: DiffFile[];
   search: string;
   activeFile: string | null;
   reviewedFiles: Set<string>;
@@ -48,9 +48,8 @@ export const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileT
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(collectAllDirPaths(tree)));
 
   if (prevTreeRef.current !== tree) {
-    const previousDirs = new Set(collectAllDirPaths(prevTreeRef.current));
     prevTreeRef.current = tree;
-    setExpandedDirs(new Set(collectAllDirPaths(tree).filter(path => expandedDirs.has(path) || !previousDirs.has(path))));
+    setExpandedDirs(new Set(collectAllDirPaths(tree)));
   }
 
   const commentedPaths = useMemo(

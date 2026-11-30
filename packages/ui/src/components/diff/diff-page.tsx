@@ -30,8 +30,8 @@ import type { LineSelection } from '../comments/types';
 import { isThreadResolved } from '../comments/types';
 
 export function DiffPage() {
-  const { ref: refParam, view: initialViewMode, files: summaryPaths } = useLoaderData<{
-    files: string[] | null;
+  const { ref: refParam, view: initialViewMode, initiallyEmpty } = useLoaderData<{
+    initiallyEmpty: boolean;
     ref: string;
     view: 'split' | 'unified' | null;
   }>();
@@ -95,7 +95,7 @@ export function DiffPage() {
   const reviewsEnabled = !!info?.capabilities?.reviews;
   const sessionId = info?.sessionId ?? null;
   const canRevert = !!info?.capabilities?.revert;
-  const { isStale, resetStaleness } = useDiffStaleness(refParam, !!info?.capabilities?.staleness, summaryPaths?.length === 0);
+  const { isStale, resetStaleness } = useDiffStaleness(refParam, !!info?.capabilities?.staleness, initiallyEmpty);
   const [githubDetails, setGithubDetails] = useState<GitHubDetails | null>(null);
 
   useEffect(() => {
@@ -520,17 +520,16 @@ export function DiffPage() {
     }
   }, [queryClient, refParam, resetStaleness]);
 
-  const pendingTarget = useRef<{ path: string; threadId?: string } | null>(null);
+  const pendingThread = useRef<{ path: string; threadId: string } | null>(null);
   const handleSidebarFileClick = useCallback((path: string) => {
     setActiveFile(path);
-    if (diffViewRef.current) diffViewRef.current.scrollToFile(path);
-    else pendingTarget.current = { path };
+    diffViewRef.current?.scrollToFile(path);
   }, []);
 
   const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
     setActiveFile(filePath);
     if (!diffViewRef.current) {
-      pendingTarget.current = { path: filePath, threadId };
+      pendingThread.current = { path: filePath, threadId };
       return;
     }
     setCollapsedFiles((prev) => {
@@ -545,14 +544,12 @@ export function DiffPage() {
   }, []);
 
   useEffect(() => {
-    const target = pendingTarget.current;
+    const target = pendingThread.current;
     if (!target || !diff) return;
-    pendingTarget.current = null;
+    pendingThread.current = null;
     const file = diff.files.find(file => getFilePath(file) === target.path || getFilePath(file) === target.path + '\t');
-    if (!file) return;
-    if (target.threadId) handleScrollToThread(target.threadId, getFilePath(file));
-    else handleSidebarFileClick(getFilePath(file));
-  }, [diff, handleSidebarFileClick, handleScrollToThread]);
+    if (file) handleScrollToThread(target.threadId, getFilePath(file));
+  }, [diff, handleScrollToThread]);
 
   const handleSidebarCommentedFileClick = useCallback((path: string) => {
     const threadId = firstOpenThreadByFile.get(path);
@@ -612,14 +609,14 @@ export function DiffPage() {
             <h2 className="text-base font-medium text-text-secondary">No changes found</h2>
             <p className="text-xs text-text-muted">There are no differences to display.</p>
           </div>
-        ) : (diff || summaryPaths) && <Sidebar
-          files={diff?.files ?? summaryPaths ?? []}
+        ) : diff && <Sidebar
+          files={diff.files}
           activeFile={activeFile}
           reviewedFiles={reviewedFiles}
           commentCountsByFile={commentCountsByFile}
           onFileClick={handleSidebarFileClick}
           onCommentedFileClick={handleSidebarCommentedFileClick}
-          onReviewedChangeMany={diff ? handleReviewedChangeMany : undefined}
+          onReviewedChangeMany={handleReviewedChangeMany}
         />}
         {!diff ? (
           <div role="status" className="flex items-center gap-2 self-start px-4 py-3 text-xs text-text-muted">

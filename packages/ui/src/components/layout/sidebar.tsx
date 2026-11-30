@@ -10,13 +10,13 @@ import { CollapseAllIcon } from '../icons/collapse-all-icon';
 import { ExpandAllIcon } from '../icons/expand-all-icon';
 
 interface SidebarProps {
-  files: DiffFile[] | string[];
+  files: DiffFile[];
   activeFile: string | null;
   reviewedFiles: Set<string>;
   commentCountsByFile: Map<string, number>;
   onFileClick: (path: string) => void;
   onCommentedFileClick: (path: string) => void;
-  onReviewedChangeMany?: (paths: string[], reviewed: boolean) => void;
+  onReviewedChangeMany: (paths: string[], reviewed: boolean) => void;
 }
 
 export function Sidebar(props: SidebarProps) {

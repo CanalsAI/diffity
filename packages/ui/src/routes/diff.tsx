@@ -45,7 +45,7 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
 
   const summary = consumeLargeDiffLoad(url.searchParams.get("load")) ? null : await fetchDiffSummary(ref);
   if (summary && summary.fileCount > summary.threshold) {
-    return { ref, view, largeDiff: summary, files: null };
+    return { ref, view, largeDiff: summary };
   }
   request.signal.throwIfAborted();
   const options = diffOptions(false, ref);
@@ -58,10 +58,10 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
       viewedState: { viewed: [], viewedAt: {} },
       stats: { filesChanged: 0, totalAdditions: 0, totalDeletions: 0 },
     });
-    return { ref, view, largeDiff: null, files: [] };
+  } else {
+    void queryClient.prefetchQuery(options);
   }
-  void queryClient.prefetchQuery(options);
-  return { ref, view, largeDiff: null, files: summary?.files ?? null };
+  return { ref, view, largeDiff: null, initiallyEmpty: summary?.fileCount === 0 };
 }
 
 export default function DiffRoute({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {

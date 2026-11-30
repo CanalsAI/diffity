@@ -156,23 +156,10 @@ describe('diff loader', () => {
     expect(ensureQueryData).toHaveBeenCalledOnce();
   });
 
-  it('returns the file list while the patch is still pending', async () => {
-    const files = ['src/first.ts', 'src/second.ts'];
-    fetchDiffSummary.mockResolvedValue({ fileCount: files.length, threshold: 500, files });
-
-    const patch = new Promise(() => {});
-    prefetchQuery.mockReturnValue(patch);
-    const result = await load();
-    expect(result.files).toEqual(files);
-    expect(prefetchQuery).toHaveBeenCalledOnce();
-    expect(ensureQueryData.mock.calls.map(([options]) => options.queryKey)).toEqual([['repo-info', 'work']]);
-    expect(setQueryData).not.toHaveBeenCalled();
-  });
-
   it('displays an empty diff directly from the summary', async () => {
-    fetchDiffSummary.mockResolvedValue({ fileCount: 0, threshold: 500, files: [] });
+    fetchDiffSummary.mockResolvedValue({ fileCount: 0, threshold: 500 });
 
-    expect((await load('?ref=staged')).files).toEqual([]);
+    expect((await load('?ref=staged')).initiallyEmpty).toBe(true);
     expect(prefetchQuery).not.toHaveBeenCalled();
     expect(setQueryData).toHaveBeenCalledWith(['diff', false, 'staged'], {
       files: [],

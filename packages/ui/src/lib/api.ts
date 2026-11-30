@@ -86,7 +86,6 @@ export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<Parsed
 }
 
 export interface DiffSummary {
-  files?: string[];
   fileCount: number;
   threshold: number;
 }

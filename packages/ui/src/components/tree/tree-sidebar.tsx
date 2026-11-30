@@ -1,6 +1,6 @@
 import { useMemo, useState, useCallback, useEffect, forwardRef } from 'react';
 import {
-  buildFileTree,
+  buildFileTreeFromPaths,
   collapseSingleChildDirs,
   sortTree,
   filterTree,
@@ -40,7 +40,7 @@ export const TreeSidebar = forwardRef<HTMLInputElement, TreeSidebarProps>(functi
   const [commentedFilesOnly, setCommentedFilesOnly] = useState(false);
 
   const tree = useMemo(() => {
-    return sortTree(collapseSingleChildDirs(buildFileTree(paths)));
+    return sortTree(collapseSingleChildDirs(buildFileTreeFromPaths(paths)));
   }, [paths]);
 
   const allDirPaths = useMemo(() => collectAllDirPaths(tree), [tree]);

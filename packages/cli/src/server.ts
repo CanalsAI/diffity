@@ -351,12 +351,8 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
 
         if (pathname === '/api/diff/summary') {
           const ref = url.searchParams.get('ref') || effectiveRef || 'work';
-          const files = getDiffFiles(ref);
-          sendJson(res, {
-            fileCount: files.length,
-            threshold: LARGE_DIFF_FILE_THRESHOLD,
-            files: files.length <= LARGE_DIFF_FILE_THRESHOLD ? files : undefined,
-          });
+          const fileCount = getDiffFiles(ref).length;
+          sendJson(res, { fileCount, threshold: LARGE_DIFF_FILE_THRESHOLD });
           return;
         }
 

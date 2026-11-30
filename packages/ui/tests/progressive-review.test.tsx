@@ -10,8 +10,7 @@ import { diffOptions } from '../src/queries/diff';
 import DiffRoute, { clientLoader } from '../src/routes/diff';
 import type { CommentThread } from '../src/components/comments/types';
 
-const scrollIntoView = vi.fn();
-Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true });
+Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
 
 const path = 'file name.txt';
 const diff = {
@@ -43,7 +42,7 @@ beforeEach(() => {
     github: { owner: 'example', repo: 'repo' }, sessionId: 'session',
     capabilities: { reviews: true, staleness: true, revert: true },
   });
-  vi.spyOn(api, 'fetchDiffSummary').mockResolvedValue({ files: [path], fileCount: 1, threshold: 500 });
+  vi.spyOn(api, 'fetchDiffSummary').mockResolvedValue({ fileCount: 1, threshold: 500 });
   vi.spyOn(api, 'fetchDiff').mockResolvedValue(diff);
   vi.spyOn(api, 'fetchDiffFingerprint').mockResolvedValue({ fingerprint: 'current', hasChanges: true });
   vi.spyOn(api, 'fetchThreads').mockResolvedValue([]);
@@ -79,7 +78,7 @@ describe('progressive review', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Pull from PR' }).disabled).toBe(false);
   });
 
-  it('selects a file with spaces while loading and opens the PR dialog before comments arrive', async () => {
+  it('shows the sidebar and patch together while local comments are still loading', async () => {
     const patch = Promise.withResolvers<typeof diff>();
     const threads = Promise.withResolvers<CommentThread[]>();
     const count = Promise.withResolvers<number>();
@@ -87,18 +86,15 @@ describe('progressive review', () => {
     vi.mocked(api.fetchThreads).mockReturnValue(threads.promise);
     vi.mocked(api.fetchReviewCommentCount).mockReturnValue(count.promise);
     vi.spyOn(api, 'pullCommentsFromGitHub').mockResolvedValue({ pulled: 0, skipped: 0 });
-    vi.stubGlobal('CSS', { escape: (id: string) => id.replace(/\W/g, '\\$&') });
-    scrollIntoView.mockClear();
     queryClient.setQueryData(diffOptions(false, 'work').queryKey, { ...diff, files: [], requestStartedAt: 0 });
     renderReview();
-    const filter = await screen.findByPlaceholderText('Filter files...');
-    fireEvent.change(filter, { target: { value: 'file name' } });
-    fireEvent.click(screen.getByRole('button', { name: path }));
+    await screen.findByText('Loading changes…');
+    await waitFor(() => expect(api.fetchThreads).toHaveBeenCalled());
+    expect(screen.queryByPlaceholderText('Filter files...')).toBeNull();
     await act(async () => patch.resolve(diff));
 
-    await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(document.getElementById('file-' + encodeURIComponent(diff.files[0].newPath))));
-    expect(screen.getByPlaceholderText('Filter files...')).toBe(filter);
-    expect((filter as HTMLInputElement).value).toBe('file name');
+    expect(await screen.findByRole('button', { name: path })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Viewed' })).toBeDefined();
     fireEvent.click(await screen.findByRole('button', { name: '#42' }));
     expect(screen.getByText('Loading local comments…')).toBeDefined();
     expect(screen.queryByText('0 local comments')).toBeNull();
@@ -143,7 +139,7 @@ describe('progressive review', () => {
     const oldPatch = Promise.withResolvers<typeof diff>();
     vi.mocked(api.fetchDiff).mockReturnValueOnce(oldPatch.promise);
     const pending = queryClient.prefetchQuery(diffOptions(false, 'work'));
-    vi.mocked(api.fetchDiffSummary).mockResolvedValueOnce({ files: [], fileCount: 0, threshold: 500 });
+    vi.mocked(api.fetchDiffSummary).mockResolvedValueOnce({ fileCount: 0, threshold: 500 });
     renderReview();
 
     expect(await screen.findByText('No changes found')).toBeDefined();
