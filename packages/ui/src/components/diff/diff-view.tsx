@@ -1,8 +1,7 @@
-import { useMemo, useRef, useState, useCallback, useImperativeHandle, useEffect } from 'react';
+import { useRef, useState, useCallback, useImperativeHandle, useEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParsedDiff } from '@diffity/parser';
 import { FileBlock, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
-import { useHighlighter } from '../../hooks/use-highlighter';
 import { useSearchHighlight } from '../../hooks/use-search-highlight';
 import { type ViewMode, getFilePath } from '../../lib/diff-utils';
 import type { SearchMatch } from '../../lib/diff-search';
@@ -81,7 +80,6 @@ export function DiffView(props: DiffViewProps) {
     pendingSelection, onPendingSelectionChange,
     searchMatches, currentSearchMatchId, searchActive, searchExpandFile,
   } = props;
-  const { highlight } = useHighlighter();
   const scrollElementRef = useRef<HTMLElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
   const [expandedLargeDiffs, setExpandedLargeDiffs] = useState<Set<string>>(new Set());
@@ -96,15 +94,6 @@ export function DiffView(props: DiffViewProps) {
     currentId: currentSearchMatchId,
     active: searchActive,
   });
-
-  const highlighters = useMemo(() => {
-    const map = new Map<string, (code: string) => ReturnType<typeof highlight>>();
-    for (const file of diff.files) {
-      const filePath = getFilePath(file);
-      map.set(filePath, (code: string) => highlight(code, filePath, theme));
-    }
-    return map;
-  }, [diff, highlight, theme]);
 
   const virtualizer = useVirtualizer({
     count: diff.files.length,
@@ -316,7 +305,7 @@ export function DiffView(props: DiffViewProps) {
                 onToggleCollapse={onToggleCollapse}
                 reviewed={reviewedFiles.has(filePath)}
                 onReviewedChange={onReviewedChange}
-                highlightLine={highlighters.get(filePath)}
+                theme={theme}
                 baseRef={baseRef}
                 canRevert={canRevert}
                 onRevert={onRevert}
