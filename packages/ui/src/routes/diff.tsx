@@ -9,7 +9,8 @@ import { CommentDraftProvider } from "../components/comments/comment-drafts";
 import { ErrorPage } from "../components/error-page";
 import { ChangesSelect } from "../components/layout/changes-select";
 import { isWorkingTreeRef, type ViewMode } from "../lib/diff-utils";
-import { allowOneLargeDiffLoad, consumeLargeDiffLoad, getLargeDiffSummary } from "../lib/large-diff-gate";
+import { allowOneLargeDiffLoad, consumeLargeDiffLoad } from "../lib/large-diff-gate";
+import { fetchDiffSummary } from "../lib/api";
 import { getViewMode } from "../lib/view-mode";
 
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
@@ -55,8 +56,18 @@ async function syncRefSelection(url: URL, ref: string) {
 
 async function loadDiff(ref: string, loadToken: string | null, signal: AbortSignal) {
   if (!consumeLargeDiffLoad(loadToken)) {
-    const largeDiff = await getLargeDiffSummary(ref);
-    if (largeDiff) return largeDiff;
+    const diffKey = diffOptions(false, ref).queryKey;
+    const viewedKey = viewedOptions(ref).queryKey;
+    const summary = await fetchDiffSummary(ref, !queryClient.getQueryData(diffKey), signal);
+    if (summary.fileCount > summary.threshold) return summary;
+
+    signal.throwIfAborted();
+    if (summary.diff && !queryClient.getQueryData(diffKey)) {
+      queryClient.setQueryData(diffKey, summary.diff);
+    }
+    if (summary.viewed && !queryClient.getQueryData(viewedKey)) {
+      queryClient.setQueryData(viewedKey, summary.viewed);
+    }
   }
 
   signal.throwIfAborted();

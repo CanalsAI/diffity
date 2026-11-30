@@ -88,10 +88,12 @@ export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<Parsed
 export interface DiffSummary {
   fileCount: number;
   threshold: number;
+  diff?: ParsedDiff;
+  viewed?: ViewedFiles;
 }
 
-export function fetchDiffSummary(ref?: string): Promise<DiffSummary> {
-  return apiFetch(buildUrl('/api/diff/summary', { ref }));
+export function fetchDiffSummary(ref?: string, includeDiff = false, signal?: AbortSignal): Promise<DiffSummary> {
+  return apiFetch(buildUrl('/api/diff/summary', { ref, includeDiff: includeDiff ? 'true' : undefined }), { signal });
 }
 
 export async function fetchDiffFingerprint(ref?: string): Promise<string> {
