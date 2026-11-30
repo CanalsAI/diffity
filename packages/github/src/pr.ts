@@ -61,48 +61,41 @@ interface GitHubCommentRaw {
 }
 
 export function pullComments(owner: string, repo: string, prNumber: number): PulledThread[] {
-  try {
-    const json = execSync(
-      `gh api repos/${owner}/${repo}/pulls/${prNumber}/comments --paginate`,
-      { encoding: 'utf-8', stdio: 'pipe', maxBuffer: 10 * 1024 * 1024 },
-    ).trim();
-    if (!json) {
-      return [];
-    }
-    const data = JSON.parse(json) as GitHubCommentRaw[];
-    if (!Array.isArray(data)) {
-      return [];
-    }
-
-    const rootComments = data.filter(c => c.line !== null && !c.in_reply_to_id);
-    const repliesByRoot = new Map<number, GitHubCommentRaw[]>();
-    for (const c of data) {
-      if (c.in_reply_to_id) {
-        const list = repliesByRoot.get(c.in_reply_to_id) ?? [];
-        list.push(c);
-        repliesByRoot.set(c.in_reply_to_id, list);
-      }
-    }
-
-    return rootComments.map(root => {
-      const replies = repliesByRoot.get(root.id) ?? [];
-      const allComments = [root, ...replies];
-      return {
-        filePath: root.path,
-        side: root.side === 'LEFT' ? 'old' as const : 'new' as const,
-        startLine: root.start_line ?? root.line,
-        endLine: root.line,
-        comments: allComments.map(c => ({
-          body: c.body,
-          authorName: c.user.login,
-          authorType: c.user.type === 'Bot' ? 'agent' as const : 'user' as const,
-          createdAt: c.created_at,
-        })),
-      };
-    });
-  } catch {
-    return [];
+  const json = execSync(
+    `gh api repos/${owner}/${repo}/pulls/${prNumber}/comments --paginate`,
+    { encoding: 'utf-8', stdio: 'pipe', maxBuffer: 10 * 1024 * 1024 },
+  ).trim();
+  const data = JSON.parse(json) as GitHubCommentRaw[];
+  if (!Array.isArray(data)) {
+    throw new Error('Invalid GitHub review comments response');
   }
+
+  const rootComments = data.filter(c => c.line !== null && !c.in_reply_to_id);
+  const repliesByRoot = new Map<number, GitHubCommentRaw[]>();
+  for (const c of data) {
+    if (c.in_reply_to_id) {
+      const list = repliesByRoot.get(c.in_reply_to_id) ?? [];
+      list.push(c);
+      repliesByRoot.set(c.in_reply_to_id, list);
+    }
+  }
+
+  return rootComments.map(root => {
+    const replies = repliesByRoot.get(root.id) ?? [];
+    const allComments = [root, ...replies];
+    return {
+      filePath: root.path,
+      side: root.side === 'LEFT' ? 'old' as const : 'new' as const,
+      startLine: root.start_line ?? root.line,
+      endLine: root.line,
+      comments: allComments.map(c => ({
+        body: c.body,
+        authorName: c.user.login,
+        authorType: c.user.type === 'Bot' ? 'agent' as const : 'user' as const,
+        createdAt: c.created_at,
+      })),
+    };
+  });
 }
 
 function isDuplicate(existing: ExistingComment[], comment: PrComment): boolean {

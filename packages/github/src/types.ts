@@ -9,7 +9,6 @@ export interface GitHubDetails {
   prUrl: string;
   prCreatedAt: string;
   headSha: string;
-  commentCount: number;
 }
 
 export interface PulledThreadComment {
