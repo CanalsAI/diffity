@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { ensureQueryData, setQueryData, fetchDiffSummary } = vi.hoisted(() => ({
+const { ensureQueryData, setQueryData, prefetchQuery, fetchDiffSummary } = vi.hoisted(() => ({
   ensureQueryData: vi.fn(),
   setQueryData: vi.fn(),
+  prefetchQuery: vi.fn(),
   fetchDiffSummary: vi.fn(),
 }));
 
-vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData } }));
+vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData, prefetchQuery } }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
   fetchDiffSummary,
@@ -39,6 +40,7 @@ describe('diff loader', () => {
     ensureQueryData.mockReset();
     ensureQueryData.mockResolvedValue({ root: '/workspace', hostname: 'localhost' });
     setQueryData.mockReset();
+    prefetchQuery.mockReset();
     fetchDiffSummary.mockReset();
     const stored = new Map<string, string>();
     vi.stubGlobal('localStorage', {
@@ -116,6 +118,7 @@ describe('diff loader', () => {
     const result = await load('?ref=work');
 
     expect(result.largeDiff).toEqual({ fileCount: 2621, threshold: 500 });
+    expect(prefetchQuery).not.toHaveBeenCalled();
     expect(ensureQueryData).toHaveBeenCalledOnce();
     expect(ensureQueryData.mock.calls[0][0].queryKey).toEqual(['repo-info', 'work']);
   });
@@ -134,13 +137,14 @@ describe('diff loader', () => {
 
     expect(result.largeDiff).toBeNull();
     expect(fetchDiffSummary).not.toHaveBeenCalled();
-    expect(ensureQueryData).toHaveBeenCalledTimes(3);
+    expect(prefetchQuery.mock.calls[0][0].queryKey).toEqual(['diff', false, 'work']);
+    expect(ensureQueryData).toHaveBeenCalledOnce();
 
     fetchDiffSummary.mockResolvedValue({ fileCount: 2621, threshold: 500 });
     const reloaded = await load(`?ref=work&load=${token}`);
 
     expect(reloaded.largeDiff).toEqual({ fileCount: 2621, threshold: 500 });
-    expect(ensureQueryData).toHaveBeenCalledTimes(4);
+    expect(ensureQueryData).toHaveBeenCalledTimes(2);
   });
 
   it('loads diffs at the threshold without prompting', async () => {
@@ -149,22 +153,33 @@ describe('diff loader', () => {
     const result = await load('?ref=work');
 
     expect(result.largeDiff).toBeNull();
-    expect(ensureQueryData).toHaveBeenCalledTimes(3);
+    expect(ensureQueryData).toHaveBeenCalledOnce();
   });
 
-  it('loads the diff with no viewed files when the viewed-files request fails', async () => {
-    fetchDiffSummary.mockResolvedValue({ fileCount: 0, threshold: 500 });
-    ensureQueryData.mockImplementation(async ({ queryKey }) => {
-      if (queryKey[0] === 'viewed') {
-        throw new Error('HTTP 502');
-      }
-      return { root: '/workspace', hostname: 'localhost' };
+  it('returns the file list while the patch is still pending', async () => {
+    const files = ['src/first.ts', 'src/second.ts'];
+    fetchDiffSummary.mockResolvedValue({ fileCount: files.length, threshold: 500, files });
+
+    const patch = new Promise(() => {});
+    prefetchQuery.mockReturnValue(patch);
+    const result = await load();
+    expect(result.files).toEqual(files);
+    expect(prefetchQuery).toHaveBeenCalledOnce();
+    expect(ensureQueryData.mock.calls.map(([options]) => options.queryKey)).toEqual([['repo-info', 'work']]);
+    expect(setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('displays an empty diff directly from the summary', async () => {
+    fetchDiffSummary.mockResolvedValue({ fileCount: 0, threshold: 500, files: [] });
+
+    expect((await load('?ref=staged')).files).toEqual([]);
+    expect(prefetchQuery).not.toHaveBeenCalled();
+    expect(setQueryData).toHaveBeenCalledWith(['diff', false, 'staged'], {
+      files: [],
+      requestStartedAt: expect.any(Number),
+      viewedState: { viewed: [], viewedAt: {} },
+      stats: { filesChanged: 0, totalAdditions: 0, totalDeletions: 0 },
     });
-
-    const result = await load('?ref=work');
-
-    expect(result.largeDiff).toBeNull();
-    expect(setQueryData).toHaveBeenCalledWith(['viewed', 'work'], { viewed: [], viewedAt: {} });
   });
 
   it('checks the new file count before refreshing an open diff', async () => {

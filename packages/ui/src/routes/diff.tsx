@@ -3,13 +3,13 @@ import type { Route } from "./+types/diff";
 import { queryClient } from "../lib/query-client";
 import { diffOptions } from "../queries/diff";
 import { repoInfoOptions } from "../queries/info";
-import { viewedOptions } from "../queries/viewed";
+import { fetchDiffSummary } from "../lib/api";
 import { DiffPage } from "../components/diff/diff-page";
 import { CommentDraftProvider } from "../components/comments/comment-drafts";
 import { ErrorPage } from "../components/error-page";
 import { ChangesSelect } from "../components/layout/changes-select";
 import { isWorkingTreeRef, type ViewMode } from "../lib/diff-utils";
-import { allowOneLargeDiffLoad, consumeLargeDiffLoad, getLargeDiffSummary } from "../lib/large-diff-gate";
+import { allowOneLargeDiffLoad, consumeLargeDiffLoad } from "../lib/large-diff-gate";
 import { getViewMode } from "../lib/view-mode";
 
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
@@ -43,24 +43,25 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
     throw redirect(`${url.pathname}${url.search}${url.hash}`);
   }
 
-  if (!consumeLargeDiffLoad(url.searchParams.get("load"))) {
-    const largeDiff = await getLargeDiffSummary(ref);
-    if (largeDiff) return { ref, view, largeDiff };
+  const summary = consumeLargeDiffLoad(url.searchParams.get("load")) ? null : await fetchDiffSummary(ref);
+  if (summary && summary.fileCount > summary.threshold) {
+    return { ref, view, largeDiff: summary, files: null };
   }
-
-  await Promise.all([
-    queryClient.ensureQueryData(diffOptions(false, ref)),
-    // Viewed state is optional on first load; a failed fetch shouldn't block
-    // the diff. Later refetches throw so react-query keeps the last good data.
-    queryClient.ensureQueryData(viewedOptions(ref)).catch(() =>
-      queryClient.setQueryData(viewedOptions(ref).queryKey, { viewed: [], viewedAt: {} })
-    ),
-  ]);
-
-  return { ref, view, largeDiff: null };
+  const options = diffOptions(false, ref);
+  if (summary?.fileCount === 0) {
+    queryClient.setQueryData(options.queryKey, {
+      files: [],
+      requestStartedAt: performance.now(),
+      viewedState: { viewed: [], viewedAt: {} },
+      stats: { filesChanged: 0, totalAdditions: 0, totalDeletions: 0 },
+    });
+    return { ref, view, largeDiff: null, files: [] };
+  }
+  void queryClient.prefetchQuery(options);
+  return { ref, view, largeDiff: null, files: summary?.files ?? null };
 }
 
-export default function DiffRoute({ loaderData }: Route.ComponentProps) {
+export default function DiffRoute({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {
   if (loaderData.largeDiff) {
     return <LargeDiffPrompt fileCount={loaderData.largeDiff.fileCount} diffRef={loaderData.ref} viewMode={loaderData.view || 'split'} />;
   }

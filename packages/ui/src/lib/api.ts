@@ -78,7 +78,7 @@ export interface CommitsPage {
   hasMore: boolean;
 }
 
-export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<ParsedDiff> {
+export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<ParsedDiff & { viewedState?: ViewedFiles }> {
   return apiFetch(buildUrl('/api/diff', {
     whitespace: hideWhitespace ? 'hide' : undefined,
     ref,
@@ -86,6 +86,7 @@ export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<Parsed
 }
 
 export interface DiffSummary {
+  files?: string[];
   fileCount: number;
   threshold: number;
 }
@@ -94,9 +95,8 @@ export function fetchDiffSummary(ref?: string): Promise<DiffSummary> {
   return apiFetch(buildUrl('/api/diff/summary', { ref }));
 }
 
-export async function fetchDiffFingerprint(ref?: string): Promise<string> {
-  const json = await apiFetch<{ fingerprint: string }>(buildUrl('/api/diff-fingerprint', { ref }));
-  return json.fingerprint;
+export function fetchDiffFingerprint(ref?: string): Promise<{ fingerprint: string; hasChanges: boolean }> {
+  return apiFetch(buildUrl('/api/diff-fingerprint', { ref }));
 }
 
 export function fetchRepoInfo(ref?: string): Promise<RepoInfo> {
@@ -193,10 +193,6 @@ export function deleteComment(commentId: string): Promise<void> {
 export interface ViewedFiles {
   viewed: string[];
   viewedAt: Record<string, string>;
-}
-
-export function fetchViewedFiles(ref?: string): Promise<ViewedFiles> {
-  return apiFetch(buildUrl('/api/viewed', { ref }));
 }
 
 export function markFileViewed(filePath: string, ref?: string): Promise<void> {

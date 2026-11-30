@@ -40,6 +40,7 @@ interface ToolbarProps {
   diffRef?: string;
   threads: CommentThread[];
   commentsEnabled: boolean;
+  localCommentsStatus?: string;
   commentActions: CommentActions;
   onDeleteAllComments: () => void;
   onScrollToThread: (threadId: string, filePath: string) => void;
@@ -144,6 +145,7 @@ export function Toolbar(props: ToolbarProps) {
     diffRef,
     threads,
     commentsEnabled,
+    localCommentsStatus,
     commentActions,
     onDeleteAllComments,
     onScrollToThread,
@@ -277,6 +279,7 @@ export function Toolbar(props: ToolbarProps) {
       {showGitHub && githubDetails && (
         <GitHubDialog
           details={githubDetails}
+          localCommentsStatus={localCommentsStatus}
           commentCount={commentCount.data}
           countFailed={commentCount.isError}
           onPushed={refreshCommentCount}

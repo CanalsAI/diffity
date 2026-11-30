@@ -12,13 +12,20 @@ import "./styles/app.css";
 // param. Routes only render after their loader has fetched data, so applying it
 // any later leaves the HydrateFallback spinner in the light theme. `useTheme`
 // reads back what this sets.
-const themeBootstrap = `try{var t=localStorage.getItem('diffity-theme')||new URLSearchParams(location.search).get('theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}`;
+const themeBootstrap = `(() => {
+  let theme = new URLSearchParams(location.search).get('theme');
+  try {
+    const saved = localStorage.getItem('diffity-theme');
+    if (saved === 'dark' || saved === 'light') theme = saved;
+  } catch {}
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset.theme = theme;
+})()`;
 
 export function Layout(props: { children: React.ReactNode }) {
   const { children } = props;
 
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <meta charSet="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />

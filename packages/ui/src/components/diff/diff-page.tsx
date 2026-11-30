@@ -7,15 +7,14 @@ import { useTheme } from '../../hooks/use-theme';
 import { useAutoCollapse } from '../../hooks/use-auto-collapse';
 import { useKeyboard } from '../../hooks/use-keyboard';
 import { useReviewThreads } from '../../hooks/use-review-threads';
-import { useViewedFiles } from '../../hooks/use-viewed-files';
 import { useCommentActions } from '../../hooks/use-comment-actions';
 import { Toolbar } from '../layout/toolbar';
 import { DiffView, type DiffViewHandle } from './diff-view';
 import { Sidebar } from '../layout/sidebar';
 import { ShortcutModal } from '../layout/shortcut-modal';
 import { StaleDiffBanner } from '../layout/stale-diff-banner';
+import { Spinner } from '../icons/spinner';
 import { CheckCircleIcon } from '../icons/check-circle-icon';
-import { PageLoader } from '../layout/skeleton';
 import { useDiffStaleness } from '../../hooks/use-diff-staleness';
 import { refreshDiffWithGate } from '../../lib/large-diff-gate';
 import { toast } from 'sonner';
@@ -31,7 +30,8 @@ import type { LineSelection } from '../comments/types';
 import { isThreadResolved } from '../comments/types';
 
 export function DiffPage() {
-  const { ref: refParam, view: initialViewMode } = useLoaderData<{
+  const { ref: refParam, view: initialViewMode, files: summaryPaths } = useLoaderData<{
+    files: string[] | null;
     ref: string;
     view: 'split' | 'unified' | null;
   }>();
@@ -52,6 +52,8 @@ export function DiffPage() {
   const { theme, toggleTheme } = useTheme();
   const { autoCollapse, toggleAutoCollapse } = useAutoCollapse();
   const { data: rawDiff, error } = useDiff(hideWhitespace, refParam);
+  const serverViewed = rawDiff?.viewedState;
+  const requestStartedAt = rawDiff?.requestStartedAt ?? 0;
   const diff = useMemo(() => {
     if (!rawDiff) {
       return rawDiff;
@@ -60,9 +62,19 @@ export function DiffPage() {
   }, [rawDiff]);
   const { data: info } = useInfo(refParam);
   const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [reviewedFiles, setReviewedFiles] = useState<Set<string>>(new Set());
-  const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
+  const [reviewedFiles, setReviewedFiles] = useState(() => new Set(serverViewed?.viewed));
+  const [collapsedFiles, setCollapsedFiles] = useState(() => new Set(reviewedFiles));
+  const [hasDiff, setHasDiff] = useState(!!rawDiff);
+  if (!hasDiff && rawDiff) {
+    setHasDiff(true);
+    const viewed = new Set(serverViewed?.viewed);
+    setReviewedFiles(viewed);
+    setCollapsedFiles(new Set(viewed));
+  }
+  const queryClient = useQueryClient();
+  const viewedWrites = useRef(new Map<string, { reviewed: boolean; finishedAt: number; done: Promise<void> }>());
   const manuallyToggledRef = useRef<Set<string>>(new Set());
+  const earlyCollapseEdits = useRef(new Set<string>());
   const knownPathsRef = useRef<Set<string>>(new Set());
   const hasSeededCommentsRef = useRef(false);
   const [pendingSelection, setPendingSelection] = useState<LineSelection | null>(null);
@@ -83,7 +95,7 @@ export function DiffPage() {
   const reviewsEnabled = !!info?.capabilities?.reviews;
   const sessionId = info?.sessionId ?? null;
   const canRevert = !!info?.capabilities?.revert;
-  const { isStale, resetStaleness } = useDiffStaleness(refParam, !!info?.capabilities?.staleness);
+  const { isStale, resetStaleness } = useDiffStaleness(refParam, !!info?.capabilities?.staleness, summaryPaths?.length === 0);
   const [githubDetails, setGithubDetails] = useState<GitHubDetails | null>(null);
 
   useEffect(() => {
@@ -95,8 +107,7 @@ export function DiffPage() {
       .catch(() => {});
   }, [info?.github]);
 
-  const { data: serverViewed } = useViewedFiles(refParam);
-  const { data: serverThreads, isFetched: threadsFetched } = useReviewThreads(reviewsEnabled ? sessionId : null);
+  const { data: serverThreads, isFetched: threadsFetched, isError: threadsFailed } = useReviewThreads(reviewsEnabled ? sessionId : null);
   const threads = reviewsEnabled && serverThreads ? serverThreads : [];
   const commentActions = useCommentActions(sessionId, reviewsEnabled);
   const commentCountsByFile = useMemo(() => buildThreadCountsByFile(threads), [threads]);
@@ -138,7 +149,7 @@ export function DiffPage() {
           if (prev.has(path)) {
             next.add(path);
           }
-        } else if (autoCollapse && autoCollapsible.has(path) && !filesWithComments.has(path)) {
+        } else if (reviewedFiles.has(path) || (autoCollapse && autoCollapsible.has(path) && !filesWithComments.has(path))) {
           next.add(path);
         }
       }
@@ -156,10 +167,17 @@ export function DiffPage() {
     // A viewed file with newer comments stays open even when its viewed state
     // only arrives now (e.g. after a failed first load), so the comment isn't
     // hidden.
-    const unviewed = [...reviewedFiles].filter((path) => !serverViewed.viewed.includes(path));
+    const viewed = new Set(serverViewed.viewed);
+    for (const [path, write] of viewedWrites.current) {
+      if (write.finishedAt >= requestStartedAt) {
+        if (write.reviewed) viewed.add(path);
+        else viewed.delete(path);
+      }
+    }
+    const unviewed = [...reviewedFiles].filter((path) => !viewed.has(path));
     const commentedSinceViewed = getFilesCommentedSinceViewed(threads, serverViewed.viewedAt);
-    const newlyViewed = serverViewed.viewed.filter((path) => !reviewedFiles.has(path) && !commentedSinceViewed.has(path));
-    setReviewedFiles(new Set(serverViewed.viewed));
+    const newlyViewed = [...viewed].filter((path) => !reviewedFiles.has(path) && !commentedSinceViewed.has(path) && !earlyCollapseEdits.current.has(path));
+    setReviewedFiles(viewed);
     if (newlyViewed.length > 0 || unviewed.length > 0) {
       setCollapsedFiles((prev) => {
         const next = new Set(prev);
@@ -172,7 +190,7 @@ export function DiffPage() {
         return next;
       });
     }
-  }, [serverViewed]);
+  }, [serverViewed, requestStartedAt]);
 
   useEffect(() => {
     // Surface commented files once, when threads first load. After that the
@@ -180,14 +198,15 @@ export function DiffPage() {
     // an AI review) don't reopen files they collapsed or marked viewed. A viewed
     // file still opens if it was commented on after being marked, so that
     // comment isn't hidden behind the viewed state.
-    if (serverThreads === undefined || hasSeededCommentsRef.current) {
+    if (!diff || (reviewsEnabled && serverThreads === undefined) || hasSeededCommentsRef.current) {
       return;
     }
     hasSeededCommentsRef.current = true;
-    const commentedSinceViewed = getFilesCommentedSinceViewed(threads, serverViewed.viewedAt);
+    const commentedSinceViewed = getFilesCommentedSinceViewed(threads, serverViewed?.viewedAt ?? {});
     const toExpand = [...filesWithComments].filter(
-      (path) => !serverViewed.viewed.includes(path) || commentedSinceViewed.has(path),
+      (path) => !earlyCollapseEdits.current.has(path) && (!serverViewed?.viewed.includes(path) || commentedSinceViewed.has(path)),
     );
+    earlyCollapseEdits.current.clear();
     if (toExpand.length === 0) {
       return;
     }
@@ -198,9 +217,10 @@ export function DiffPage() {
       }
       return next;
     });
-  }, [serverThreads, threads, filesWithComments, serverViewed]);
+  }, [diff, reviewsEnabled, serverThreads, threads, filesWithComments, serverViewed]);
 
   const handleToggleCollapse = useCallback((path: string) => {
+    if (!hasSeededCommentsRef.current) earlyCollapseEdits.current.add(path);
     const toggled = manuallyToggledRef.current;
     if (toggled.has(path)) {
       toggled.delete(path);
@@ -218,7 +238,25 @@ export function DiffPage() {
     });
   }, []);
 
+  const persistViewed = useCallback((path: string, reviewed: boolean) => {
+    const previous = viewedWrites.current.get(path);
+    const persist = reviewed ? markFileViewed : unmarkFileViewed;
+    const write = { reviewed, finishedAt: Infinity, done: Promise.resolve() };
+    viewedWrites.current.set(path, write);
+    write.done = (previous?.done ?? Promise.resolve()).then(() => persist(path, refParam)).then(
+      () => { write.finishedAt = performance.now(); },
+      () => {
+        write.finishedAt = -Infinity;
+        if (viewedWrites.current.get(path) === write) {
+          toast.error('Could not save viewed state');
+          void queryClient.invalidateQueries({ queryKey: ['diff'] });
+        }
+      },
+    );
+  }, [queryClient, refParam]);
+
   const handleReviewedChange = useCallback((path: string, reviewed: boolean, reanchor = true) => {
+    if (!hasSeededCommentsRef.current) earlyCollapseEdits.current.add(path);
     setReviewedFiles((prev) => {
       const next = new Set(prev);
       if (reviewed) {
@@ -228,8 +266,7 @@ export function DiffPage() {
       }
       return next;
     });
-    const persist = reviewed ? markFileViewed : unmarkFileViewed;
-    persist(path, refParam).catch(() => {});
+    persistViewed(path, reviewed);
     if (reviewed) {
       // Collapsing a file removes its body height. The virtualizer compensates
       // by subtracting the whole removed height from the scroll offset — even
@@ -279,11 +316,14 @@ export function DiffPage() {
         return next;
       });
     }
-  }, [refParam]);
+  }, [persistViewed]);
 
   const handleReviewedChangeMany = useCallback((paths: string[], reviewed: boolean) => {
     if (paths.length === 0) {
       return;
+    }
+    for (const path of paths) {
+      if (!hasSeededCommentsRef.current) earlyCollapseEdits.current.add(path);
     }
     setReviewedFiles((prev) => {
       const next = new Set(prev);
@@ -296,10 +336,7 @@ export function DiffPage() {
       }
       return next;
     });
-    const persist = reviewed ? markFileViewed : unmarkFileViewed;
-    for (const path of paths) {
-      persist(path, refParam).catch(() => {});
-    }
+    for (const path of paths) persistViewed(path, reviewed);
     setCollapsedFiles((prev) => {
       const next = new Set(prev);
       for (const path of paths) {
@@ -311,17 +348,17 @@ export function DiffPage() {
       }
       return next;
     });
-  }, [refParam]);
+  }, [persistViewed]);
 
   const getCurrentFilePath = useCallback((): string | null => {
-    if (!diff) {
+    if (!diff?.files[currentFileIdx.current]) {
       return null;
     }
     return getFilePath(diff.files[currentFileIdx.current]);
   }, [diff]);
 
   const navigateFile = useCallback((direction: number) => {
-    if (!diff) {
+    if (!diff?.files.length) {
       return;
     }
     const nextIdx = Math.max(0, Math.min(diff.files.length - 1, currentFileIdx.current + direction));
@@ -422,6 +459,7 @@ export function DiffPage() {
       }
       const allPaths = diff.files.map((f) => getFilePath(f));
       const anyExpanded = allPaths.some((p) => !collapsedFiles.has(p));
+      if (!hasSeededCommentsRef.current) earlyCollapseEdits.current = new Set(allPaths);
       manuallyToggledRef.current = new Set();
       if (anyExpanded) {
         setCollapsedFiles(new Set(allPaths));
@@ -463,18 +501,14 @@ export function DiffPage() {
     },
   });
 
-  const queryClient = useQueryClient();
-
   const handleRevert = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['diff'] });
-    queryClient.invalidateQueries({ queryKey: ['viewed'] });
   }, [queryClient]);
 
   const handleRefreshDiff = useCallback(async () => {
     try {
       await refreshDiffWithGate(refParam, () => {
         queryClient.invalidateQueries({ queryKey: ['diff'] });
-        queryClient.invalidateQueries({ queryKey: ['viewed'] });
         resetStaleness();
       }, () => {
         const url = new URL(window.location.href);
@@ -486,10 +520,20 @@ export function DiffPage() {
     }
   }, [queryClient, refParam, resetStaleness]);
 
+  const pendingPath = useRef<string | null>(null);
   const handleSidebarFileClick = useCallback((path: string) => {
     setActiveFile(path);
-    diffViewRef.current?.scrollToFile(path);
+    if (diffViewRef.current) diffViewRef.current.scrollToFile(path);
+    else pendingPath.current = path;
   }, []);
+
+  useEffect(() => {
+    const path = pendingPath.current;
+    if (!path || !diff) return;
+    pendingPath.current = null;
+    const file = diff.files.find(file => getFilePath(file) === path || getFilePath(file) === path + '\t');
+    if (file) handleSidebarFileClick(getFilePath(file));
+  }, [diff, handleSidebarFileClick]);
 
   const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
     setActiveFile(filePath);
@@ -528,11 +572,6 @@ export function DiffPage() {
     );
   }
 
-  const threadsLoading = reviewsEnabled && !threadsFetched;
-  if (threadsLoading) {
-    return <PageLoader />;
-  }
-
   return (
     <div className="flex flex-col h-screen bg-bg text-text font-sans">
       <Toolbar
@@ -548,7 +587,10 @@ export function DiffPage() {
         diff={diff || undefined}
         diffRef={refParam}
         threads={threads}
-        commentsEnabled={reviewsEnabled}
+        localCommentsStatus={sessionId && reviewsEnabled && serverThreads === undefined
+          ? threadsFailed ? 'Local comments unavailable' : 'Loading local comments…'
+          : undefined}
+        commentsEnabled={reviewsEnabled && threadsFetched}
         commentActions={commentActions}
         onDeleteAllComments={commentActions.deleteAllThreads}
         onScrollToThread={handleScrollToThread}
@@ -567,7 +609,7 @@ export function DiffPage() {
       />
       {isStale && <StaleDiffBanner onRefresh={handleRefreshDiff} />}
       <div className="flex flex-1 overflow-hidden">
-        {diff.files.length === 0 ? (
+        {diff?.files.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2">
             <div className="text-added opacity-40 mb-1">
               <CheckCircleIcon />
@@ -575,16 +617,20 @@ export function DiffPage() {
             <h2 className="text-base font-medium text-text-secondary">No changes found</h2>
             <p className="text-xs text-text-muted">There are no differences to display.</p>
           </div>
-        ) : <Sidebar
-          files={diff?.files || []}
+        ) : (diff || summaryPaths) && <Sidebar
+          files={diff?.files ?? summaryPaths ?? []}
           activeFile={activeFile}
           reviewedFiles={reviewedFiles}
           commentCountsByFile={commentCountsByFile}
           onFileClick={handleSidebarFileClick}
           onCommentedFileClick={handleSidebarCommentedFileClick}
-          onReviewedChangeMany={handleReviewedChangeMany}
+          onReviewedChangeMany={diff ? handleReviewedChangeMany : undefined}
         />}
-        {diff.files.length > 0 ? (
+        {!diff ? (
+          <div role="status" className="flex items-center gap-2 self-start px-4 py-3 text-xs text-text-muted">
+            <Spinner className="size-4" /> Loading changes…
+          </div>
+        ) : diff.files.length > 0 ? (
           <DiffView
             diff={diff}
             viewMode={viewMode}
@@ -602,7 +648,7 @@ export function DiffPage() {
               mainRef.current = node;
             }}
             threads={threads}
-            commentsEnabled={reviewsEnabled}
+            commentsEnabled={reviewsEnabled && threadsFetched}
             commentActions={commentActions}
             onAddThread={handleAddThread}
             pendingSelection={pendingSelection}

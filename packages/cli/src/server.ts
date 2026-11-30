@@ -168,21 +168,27 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
     return raw;
   }
 
-  // Per-file content hash for the current diff, keyed by display path. Built from the
-  // canonical diff (never `-w`) so the "viewed" state survives whitespace toggling and
-  // only resets when a file's actual content changes.
-  function buildViewedHashByPath(ref: string | null): Map<string, string> {
-    const raw = ref ? resolveRef(ref) : getFullDiff(diffArgs);
-    const parsed = parseDiff(raw);
-    const map = new Map<string, string>();
-    for (const file of parsed.files) {
-      map.set(filePathForFile(file), hashDiffFile(file));
-    }
-    return map;
+  function readDiff(ref: string | null, extraArgs: string[] = []) {
+    return parseDiff(ref ? resolveRef(ref, extraArgs) : getFullDiff([...diffArgs, ...extraArgs]));
   }
 
   function viewedRefKey(ref: string | null): string {
     return ref || effectiveRef || 'work';
+  }
+
+  function currentViewedFiles(ref: string | null, canonicalDiff?: ParsedDiff) {
+    const records = getViewedRecords(viewedRefKey(ref));
+    const viewedAt: Record<string, string> = Object.create(null);
+    if (records.length) {
+      const byPath = new Map(records.map(record => [record.filePath, record]));
+      for (const file of (canonicalDiff ?? readDiff(ref)).files) {
+        const record = byPath.get(filePathForFile(file));
+        if (record && hashDiffFile(file) === record.contentHash) {
+          viewedAt[record.filePath] = record.viewedAt;
+        }
+      }
+    }
+    return { viewed: Object.keys(viewedAt), viewedAt };
   }
 
   const githubRemote = detectGitHubRemote();
@@ -326,7 +332,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             .update(stat)
             .digest('hex')
             .slice(0, 12);
-          sendJson(res, { fingerprint: hash });
+          sendJson(res, { fingerprint: hash, hasChanges: !!stat.trim() });
           return;
         }
 
@@ -345,8 +351,12 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
 
         if (pathname === '/api/diff/summary') {
           const ref = url.searchParams.get('ref') || effectiveRef || 'work';
-          const fileCount = getDiffFiles(ref).length;
-          sendJson(res, { fileCount, threshold: LARGE_DIFF_FILE_THRESHOLD });
+          const files = getDiffFiles(ref);
+          sendJson(res, {
+            fileCount: files.length,
+            threshold: LARGE_DIFF_FILE_THRESHOLD,
+            files: files.length <= LARGE_DIFF_FILE_THRESHOLD ? files : undefined,
+          });
           return;
         }
 
@@ -356,22 +366,14 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const extraArgs = whitespace === 'hide' ? ['-w'] : [];
           const baseRef = ref ? resolveBaseRef(ref) : 'HEAD';
 
-          if (ref) {
-            sendJson(
-              res,
-              enrichWithLineCounts(
-                parseDiff(resolveRef(ref, extraArgs)),
-                baseRef,
-              ),
-            );
-            return;
+          const diff = enrichWithLineCounts(readDiff(ref, extraArgs), baseRef);
+          let viewedState;
+          try {
+            viewedState = currentViewedFiles(ref, whitespace === 'hide' ? undefined : diff);
+          } catch (err) {
+            console.error('Failed to read viewed files:', err);
           }
-
-          const args = whitespace === 'hide' ? [...diffArgs, '-w'] : diffArgs;
-          sendJson(
-            res,
-            enrichWithLineCounts(parseDiff(getFullDiff(args)), baseRef),
-          );
+          sendJson(res, { ...diff, viewedState });
           return;
         }
 
@@ -612,13 +614,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
 
         if (pathname === '/api/viewed' && req.method === 'GET') {
           const ref = url.searchParams.get('ref');
-          const hashByPath = buildViewedHashByPath(ref);
-          const records = getViewedRecords(viewedRefKey(ref));
-          const current = records.filter((record) => hashByPath.get(record.filePath) === record.contentHash);
-          sendJson(res, {
-            viewed: current.map((record) => record.filePath),
-            viewedAt: Object.fromEntries(current.map((record) => [record.filePath, record.viewedAt])),
-          });
+          sendJson(res, currentViewedFiles(ref));
           return;
         }
 
@@ -631,9 +627,9 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
               return;
             }
             const refParam = typeof ref === 'string' ? ref : null;
-            const hash = buildViewedHashByPath(refParam).get(path);
-            if (hash) {
-              setViewedFile(viewedRefKey(refParam), path, hash);
+            const file = readDiff(refParam).files.find(file => filePathForFile(file) === path);
+            if (file) {
+              setViewedFile(viewedRefKey(refParam), path, hashDiffFile(file));
             }
             sendJson(res, { ok: true });
           } catch (err) {

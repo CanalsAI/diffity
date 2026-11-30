@@ -15,6 +15,7 @@ dayjs.extend(relativeTime);
 
 interface GitHubDialogProps {
   details: GitHubDetails;
+  localCommentsStatus?: string;
   commentCount: number | undefined;
   countFailed: boolean;
   onPushed: () => void;
@@ -25,7 +26,7 @@ interface GitHubDialogProps {
 }
 
 export function GitHubDialog(props: GitHubDialogProps) {
-  const { details, commentCount, countFailed, threads, sessionId, onPushed, onPulled, onClose } = props;
+  const { details, localCommentsStatus, commentCount, countFailed, threads, sessionId, onPushed, onPulled, onClose } = props;
   const [pushing, setPushing] = useState(false);
   const [pulling, setPulling] = useState(false);
 
@@ -127,11 +128,11 @@ export function GitHubDialog(props: GitHubDialogProps) {
           <div className="flex items-center justify-between py-2.5 px-3 bg-bg-secondary rounded-lg">
             <div>
               <div className="text-xs font-medium text-text">
-                {pushableThreads.length > 0
+                {localCommentsStatus ?? (pushableThreads.length > 0
                   ? `${pushableThreads.length} comment${pushableThreads.length !== 1 ? 's' : ''} to push`
-                  : `${localCount} local comment${localCount !== 1 ? 's' : ''}`}
+                  : `${localCount} local comment${localCount !== 1 ? 's' : ''}`)}
               </div>
-              <div className="text-[11px] text-text-muted mt-0.5">
+              {!localCommentsStatus && <div className="text-[11px] text-text-muted mt-0.5">
                 {pushableThreads.length > 0 && multiCommentCount > 0
                   ? `${multiCommentCount} thread${multiCommentCount !== 1 ? 's' : ''} with replies can't be pushed`
                   : pushableThreads.length > 0
@@ -139,7 +140,7 @@ export function GitHubDialog(props: GitHubDialogProps) {
                     : localCount > 0
                       ? 'Threads with replies can\'t be pushed'
                       : 'No comments to push'}
-              </div>
+              </div>}
             </div>
             {pushableThreads.length > 0 && (
               <button

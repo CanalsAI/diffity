@@ -46,7 +46,14 @@
   --shadow-md: 0 2px 8px rgba(140, 149, 159, 0.12);
 }
 
+html {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  color-scheme: light;
+}
+
 [data-theme='dark'] {
+  color-scheme: dark;
   --color-bg: #15171a;
   --color-bg-secondary: #1b1e22;
   --color-bg-tertiary: #23282e;

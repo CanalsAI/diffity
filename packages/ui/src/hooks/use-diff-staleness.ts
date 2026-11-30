@@ -3,11 +3,13 @@ import { fetchDiffFingerprint } from '../lib/api';
 
 const POLL_INTERVAL = 3000;
 
-export function useDiffStaleness(ref?: string, enabled = true) {
+export function useDiffStaleness(ref?: string, enabled = true, initiallyEmpty = false) {
   const [isStale, setIsStale] = useState(false);
+  const checkEmptySummary = useRef(initiallyEmpty);
   const baselineRef = useRef<string | null>(null);
 
   function resetStaleness() {
+    checkEmptySummary.current = false;
     baselineRef.current = null;
     setIsStale(false);
   }
@@ -26,7 +28,7 @@ export function useDiffStaleness(ref?: string, enabled = true) {
       }
 
       try {
-        const fingerprint = await fetchDiffFingerprint(ref);
+        const { fingerprint, hasChanges } = await fetchDiffFingerprint(ref);
 
         if (cancelled) {
           return;
@@ -34,6 +36,8 @@ export function useDiffStaleness(ref?: string, enabled = true) {
 
         if (baselineRef.current === null) {
           baselineRef.current = fingerprint;
+          if (checkEmptySummary.current && hasChanges) setIsStale(true);
+          checkEmptySummary.current = false;
         } else if (fingerprint !== baselineRef.current) {
           setIsStale(true);
         }
