@@ -10,6 +10,9 @@ import { diffOptions } from '../src/queries/diff';
 import DiffRoute, { clientLoader } from '../src/routes/diff';
 import type { CommentThread } from '../src/components/comments/types';
 
+const scrollIntoView = vi.fn();
+Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true });
+
 const path = 'file name.txt';
 const diff = {
   ...parseDiff([
@@ -85,32 +88,27 @@ describe('progressive review', () => {
     vi.mocked(api.fetchReviewCommentCount).mockReturnValue(count.promise);
     vi.spyOn(api, 'pullCommentsFromGitHub').mockResolvedValue({ pulled: 0, skipped: 0 });
     vi.stubGlobal('CSS', { escape: (id: string) => id.replace(/\W/g, '\\$&') });
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true });
-    try {
-      queryClient.setQueryData(diffOptions(false, 'work').queryKey, { ...diff, files: [], requestStartedAt: 0 });
-      renderReview();
-      const filter = await screen.findByPlaceholderText('Filter files...');
-      fireEvent.change(filter, { target: { value: 'file name' } });
-      fireEvent.click(screen.getByRole('button', { name: path }));
-      await act(async () => patch.resolve(diff));
+    scrollIntoView.mockClear();
+    queryClient.setQueryData(diffOptions(false, 'work').queryKey, { ...diff, files: [], requestStartedAt: 0 });
+    renderReview();
+    const filter = await screen.findByPlaceholderText('Filter files...');
+    fireEvent.change(filter, { target: { value: 'file name' } });
+    fireEvent.click(screen.getByRole('button', { name: path }));
+    await act(async () => patch.resolve(diff));
 
-      await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(document.getElementById('file-' + encodeURIComponent(diff.files[0].newPath))));
-      expect(screen.getByPlaceholderText('Filter files...')).toBe(filter);
-      expect((filter as HTMLInputElement).value).toBe('file name');
-      fireEvent.click(await screen.findByRole('button', { name: '#42' }));
-      expect(screen.getByText('Loading local comments…')).toBeDefined();
-      expect(screen.queryByText('0 local comments')).toBeNull();
+    await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(document.getElementById('file-' + encodeURIComponent(diff.files[0].newPath))));
+    expect(screen.getByPlaceholderText('Filter files...')).toBe(filter);
+    expect((filter as HTMLInputElement).value).toBe('file name');
+    fireEvent.click(await screen.findByRole('button', { name: '#42' }));
+    expect(screen.getByText('Loading local comments…')).toBeDefined();
+    expect(screen.queryByText('0 local comments')).toBeNull();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Pull from PR' }));
-      await waitFor(() => expect(api.pullCommentsFromGitHub).toHaveBeenCalledWith('session'));
-      await act(async () => { threads.resolve([]); count.resolve(0); });
+    fireEvent.click(screen.getByRole('button', { name: 'Pull from PR' }));
+    await waitFor(() => expect(api.pullCommentsFromGitHub).toHaveBeenCalledWith('session'));
+    await act(async () => { threads.resolve([]); count.resolve(0); });
 
-      expect(await screen.findByText('0 local comments')).toBeDefined();
-      expect(screen.queryByRole('button', { name: 'Pull from PR' })).toBeNull();
-    } finally {
-      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
-    }
+    expect(await screen.findByText('0 local comments')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Pull from PR' })).toBeNull();
   });
 
   it('keeps a newer Viewed click across an older filtered refresh, then accepts a fresh snapshot', async () => {
