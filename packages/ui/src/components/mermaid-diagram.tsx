@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
+import type { Mermaid } from 'mermaid';
 import { XIcon } from './icons/x-icon';
 
 let initialized = false;
 
-function initMermaid(isDark: boolean) {
+function initMermaid(mermaid: Mermaid, isDark: boolean) {
   mermaid.initialize({
     startOnLoad: false,
     theme: isDark ? 'dark' : 'default',
@@ -32,28 +32,23 @@ export function MermaidDiagram(props: { chart: string }) {
     }
 
     const isDark = document.documentElement.classList.contains('dark');
-    if (!initialized) {
-      initMermaid(isDark);
-    }
-
     let cancelled = false;
 
-    mermaid
-      .render(idRef.current, props.chart)
-      .then(({ svg }) => {
-        if (cancelled) {
-          return;
-        }
-        container.innerHTML = svg;
-        setSvgContent(svg);
-        setError(null);
-      })
-      .catch(() => {
-        if (cancelled) {
-          return;
-        }
-        setError('Failed to render diagram');
-      });
+    async function renderChart(container: HTMLDivElement) {
+      const { default: mermaid } = await import('mermaid');
+      if (cancelled) return;
+      if (!initialized) initMermaid(mermaid, isDark);
+
+      const { svg } = await mermaid.render(idRef.current, props.chart);
+      if (cancelled) return;
+      container.innerHTML = svg;
+      setSvgContent(svg);
+      setError(null);
+    }
+
+    renderChart(container).catch(() => {
+      if (!cancelled) setError('Failed to render diagram');
+    });
 
     return () => {
       cancelled = true;
