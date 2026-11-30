@@ -25,6 +25,15 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   const url = new URL(request.url);
   const ref = url.searchParams.get("ref") || "work";
   const view = getViewMode(url.searchParams.get("view"));
+  const selection = syncRefSelection(url, ref);
+  // A bare link can redirect to a saved ref before any diff work is needed.
+  if (!url.searchParams.get("ref")) await selection;
+
+  const [, largeDiff] = await Promise.all([selection, loadDiff(ref, url.searchParams.get("load"), request.signal)]);
+  return { ref, view, largeDiff };
+}
+
+async function syncRefSelection(url: URL, ref: string) {
   const info = await queryClient.ensureQueryData(repoInfoOptions(ref));
   let storedRef: string | null = null;
 
@@ -42,12 +51,15 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
     url.searchParams.delete("load");
     throw redirect(`${url.pathname}${url.search}${url.hash}`);
   }
+}
 
-  if (!consumeLargeDiffLoad(url.searchParams.get("load"))) {
+async function loadDiff(ref: string, loadToken: string | null, signal: AbortSignal) {
+  if (!consumeLargeDiffLoad(loadToken)) {
     const largeDiff = await getLargeDiffSummary(ref);
-    if (largeDiff) return { ref, view, largeDiff };
+    if (largeDiff) return largeDiff;
   }
 
+  signal.throwIfAborted();
   await Promise.all([
     queryClient.ensureQueryData(diffOptions(false, ref)),
     // Viewed state is optional on first load; a failed fetch shouldn't block
@@ -57,7 +69,7 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
     ),
   ]);
 
-  return { ref, view, largeDiff: null };
+  return null;
 }
 
 export default function DiffRoute({ loaderData }: Route.ComponentProps) {
