@@ -59,7 +59,6 @@ interface PrData {
 
 async function getPr(): Promise<PrData | null> {
   try {
-    await run('gh', ['auth', 'status']);
     const { stdout } = await run('gh', ['pr', 'view', '--json', 'number,title,url,headRefOid,createdAt']);
     const data = JSON.parse(stdout);
     if (data.number && data.url && data.headRefOid) {
