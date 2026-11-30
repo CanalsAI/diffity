@@ -12,7 +12,6 @@ interface MarkdownContentProps {
 
 export function MarkdownContent(props: MarkdownContentProps) {
   const { content } = props;
-  const { highlight, ready } = useHighlighter();
 
   const components = useMemo<Components>(() => ({
     p({ children }) {
@@ -55,9 +54,10 @@ export function MarkdownContent(props: MarkdownContentProps) {
       }
       return <div className="mb-1.5 last:mb-0">{children}</div>;
     },
-    code({ className, children }) {
+    code: function Code({ className, children }) {
       const match = /language-(\w+)/.exec(className || '');
       const lang = match ? match[1] : null;
+      const { highlight, ready } = useHighlighter(lang ? `file.${lang}` : null);
       const codeString = String(children).replace(/\n$/, '');
 
       if (lang === 'mermaid') {
@@ -74,7 +74,7 @@ export function MarkdownContent(props: MarkdownContentProps) {
 
       let highlighted: { text: string; color?: string }[][] | null = null;
       if (ready && lang) {
-        const result = highlight(codeString, `file.${lang}`, getTheme());
+        const result = highlight(codeString, getTheme());
         if (result) {
           highlighted = result.map((line) => line.tokens);
         }
@@ -137,7 +137,7 @@ export function MarkdownContent(props: MarkdownContentProps) {
         <td className="border border-border px-2 py-1">{children}</td>
       );
     },
-  }), [highlight, ready]);
+  }), []);
 
   return (
     <div className="markdown-body">

@@ -42,7 +42,7 @@ export function FileViewer(props: FileViewerProps) {
   } = props;
 
   const [pendingSelection, setPendingSelection] = useState<LineSelection | null>(null);
-  const { highlight, ready } = useHighlighter();
+  const { highlight, ready } = useHighlighter(filePath);
   const tableRef = useRef<HTMLTableElement>(null);
 
   const activeTourHighlight = tourHighlight && tourHighlight.filePath === filePath ? tourHighlight : null;
@@ -89,8 +89,8 @@ export function FileViewer(props: FileViewerProps) {
     if (!ready) {
       return null;
     }
-    return highlight(content.join('\n'), filePath, theme);
-  }, [ready, highlight, content, filePath, theme]);
+    return highlight(content.join('\n'), theme);
+  }, [ready, highlight, content, theme]);
 
   const onSelectionComplete = useCallback((selection: LineSelection) => {
     setPendingSelection(selection);

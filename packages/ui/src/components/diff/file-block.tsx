@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import type { DiffHunk } from '@diffity/parser';
 import type { DiffFile, DiffLine as DiffLineType } from '@diffity/parser';
 import type { SyntaxToken } from '../../lib/syntax-token';
-import type { HighlightedTokens } from '../../hooks/use-highlighter';
+import { useHighlighter } from '../../hooks/use-highlighter';
 import type { CommentSide, LineSelection } from '../comments/types';
 import { type ViewMode, getFilePath, buildChangeGroupPatch, extractLinesFromDiff, extractLinesFromExpandedLines } from '../../lib/diff-utils';
 import { revertHunk as apiRevertHunk } from '../../lib/api';
@@ -51,7 +51,7 @@ interface FileBlockProps {
   onToggleCollapse: (path: string) => void;
   reviewed: boolean;
   onReviewedChange: (path: string, reviewed: boolean) => void;
-  highlightLine?: (code: string) => HighlightedTokens[] | null;
+  theme: 'light' | 'dark';
   baseRef?: string;
   canRevert?: boolean;
   onRevert?: () => void;
@@ -77,7 +77,7 @@ interface GapExpansion {
 
 export function FileBlock(props: FileBlockProps) {
   const {
-    file, viewMode, collapsed, onToggleCollapse, reviewed, onReviewedChange, highlightLine, baseRef, canRevert, onRevert,
+    file, viewMode, collapsed, onToggleCollapse, reviewed, onReviewedChange, theme, baseRef, canRevert, onRevert,
     threads: allThreads, commentsEnabled, commentActions, onAddThread: rawAddThread, pendingSelection, onPendingSelectionChange,
     highlighted, onHighlightEnd, forceRenderLargeDiff, largeDiffExpanded, onExpandLargeDiff,
   } = props;
@@ -153,6 +153,10 @@ export function FileBlock(props: FileBlockProps) {
     return allThreads.filter(t => t.filePath === filePath && t.filePath !== GENERAL_THREAD_FILE_PATH);
   }, [allThreads, filePath]);
   const isDiffHidden = isLargeDiff && !largeDiffExpanded && !forceRenderLargeDiff && allFileThreads.length === 0;
+
+  const showCode = !collapsed && !isDiffHidden && !file.isBinary && file.hunks.length > 0;
+  const { highlight, ready } = useHighlighter(showCode ? filePath : null);
+  const highlightLine = useMemo(() => ready ? (code: string) => highlight(code, theme) : undefined, [ready, highlight, theme]);
 
   const { anchoredThreads: fileThreads, orphanedThreads } = useMemo(() => {
     const diffLineNumbers = new Set<string>();

@@ -94,7 +94,6 @@ function FrontmatterTable(props: { entries: [string, string][] }) {
 
 export function MarkdownPreview(props: MarkdownPreviewProps) {
   const { content, filePath } = props;
-  const { highlight, ready } = useHighlighter();
   const raw = content.join('\n');
 
   const { entries: frontmatterEntries, body: markdown } = useMemo(() => parseFrontmatter(raw), [raw]);
@@ -104,16 +103,17 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
   }, [filePath]);
 
   const components = useMemo<Components>(() => ({
-    pre({ children }) {
+    pre: function Pre({ children }) {
       const child = children as ReactElement<{ className?: string; children?: string }>;
       const childProps = child?.props;
+      const className = childProps?.className || '';
+      const match = /language-(\w+)/.exec(className);
+      const lang = match ? match[1] : null;
+      const { highlight, ready } = useHighlighter(lang ? `file.${lang}` : null);
       if (!childProps) {
         return <div className="gh-md-code-block"><pre>{children}</pre></div>;
       }
 
-      const className = childProps.className || '';
-      const match = /language-(\w+)/.exec(className);
-      const lang = match ? match[1] : null;
       const codeString = String(childProps.children || '').replace(/\n$/, '');
 
       if (lang === 'mermaid') {
@@ -122,7 +122,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
 
       let highlighted: { text: string; color?: string }[][] | null = null;
       if (ready && lang) {
-        const result = highlight(codeString, `file.${lang}`, getTheme());
+        const result = highlight(codeString, getTheme());
         if (result) {
           highlighted = result.map((line) => line.tokens);
         }
@@ -155,7 +155,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
     img({ src, alt, width, height }) {
       return <img src={resolveSrc(src)} alt={alt || ''} width={width} height={height} />;
     },
-  }), [highlight, ready, resolveSrc]);
+  }), [resolveSrc]);
 
   return (
     <div className="border border-border rounded-lg overflow-hidden">
