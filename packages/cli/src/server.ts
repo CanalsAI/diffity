@@ -655,7 +655,10 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           return;
         }
 
-        let filePath = join(uiDir, pathname === '/' ? 'index.html' : pathname);
+        let filePath = join(uiDir, pathname);
+        if (pathname === '/' || /^\/diff\/*$/.test(pathname)) {
+          filePath = join(filePath, 'index.html');
+        }
         if (!existsSync(filePath)) {
           filePath = join(uiDir, 'index.html');
         }
