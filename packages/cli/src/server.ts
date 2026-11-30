@@ -202,6 +202,14 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
     };
   }
 
+  function tryReadViewedForDiff(ref: string, diff: ParsedDiff) {
+    try {
+      return readViewed(ref, hashByPath(diff));
+    } catch {
+      return undefined; // The client fetches missing Viewed state separately.
+    }
+  }
+
   const githubRemote = detectGitHubRemote();
   const uiDir = join(__dirname, 'ui/client');
 
@@ -364,18 +372,13 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const ref = url.searchParams.get('ref') || effectiveRef || 'work';
           const fileCount = getDiffFiles(ref).length;
           const summary = { fileCount, threshold: LARGE_DIFF_FILE_THRESHOLD };
-          if (url.searchParams.get('includeDiff') === 'true' && fileCount <= LARGE_DIFF_FILE_THRESHOLD) {
-            const diff = readRefDiff(ref);
-            let viewed;
-            try {
-              viewed = readViewed(ref, hashByPath(diff));
-            } catch {
-              // The client can retry optional viewed state through its normal query.
-            }
-            sendJson(res, { ...summary, diff, viewed });
-          } else {
+          if (url.searchParams.get('includeDiff') !== 'true' || fileCount > LARGE_DIFF_FILE_THRESHOLD) {
             sendJson(res, summary);
+            return;
           }
+
+          const diff = readRefDiff(ref);
+          sendJson(res, { ...summary, diff, viewed: tryReadViewedForDiff(ref, diff) });
           return;
         }
 
