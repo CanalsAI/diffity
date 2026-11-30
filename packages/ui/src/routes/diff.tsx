@@ -47,7 +47,10 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   if (summary && summary.fileCount > summary.threshold) {
     return { ref, view, largeDiff: summary, files: null };
   }
+  request.signal.throwIfAborted();
   const options = diffOptions(false, ref);
+  // A new summary supersedes any cached or in-flight patch for this ref.
+  queryClient.removeQueries({ queryKey: options.queryKey, exact: true });
   if (summary?.fileCount === 0) {
     queryClient.setQueryData(options.queryKey, {
       files: [],

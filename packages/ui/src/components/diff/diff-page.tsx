@@ -520,23 +520,19 @@ export function DiffPage() {
     }
   }, [queryClient, refParam, resetStaleness]);
 
-  const pendingPath = useRef<string | null>(null);
+  const pendingTarget = useRef<{ path: string; threadId?: string } | null>(null);
   const handleSidebarFileClick = useCallback((path: string) => {
     setActiveFile(path);
     if (diffViewRef.current) diffViewRef.current.scrollToFile(path);
-    else pendingPath.current = path;
+    else pendingTarget.current = { path };
   }, []);
-
-  useEffect(() => {
-    const path = pendingPath.current;
-    if (!path || !diff) return;
-    pendingPath.current = null;
-    const file = diff.files.find(file => getFilePath(file) === path || getFilePath(file) === path + '\t');
-    if (file) handleSidebarFileClick(getFilePath(file));
-  }, [diff, handleSidebarFileClick]);
 
   const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
     setActiveFile(filePath);
+    if (!diffViewRef.current) {
+      pendingTarget.current = { path: filePath, threadId };
+      return;
+    }
     setCollapsedFiles((prev) => {
       if (!prev.has(filePath)) {
         return prev;
@@ -547,6 +543,16 @@ export function DiffPage() {
     });
     diffViewRef.current?.scrollToThread(threadId, filePath);
   }, []);
+
+  useEffect(() => {
+    const target = pendingTarget.current;
+    if (!target || !diff) return;
+    pendingTarget.current = null;
+    const file = diff.files.find(file => getFilePath(file) === target.path || getFilePath(file) === target.path + '\t');
+    if (!file) return;
+    if (target.threadId) handleScrollToThread(target.threadId, getFilePath(file));
+    else handleSidebarFileClick(getFilePath(file));
+  }, [diff, handleSidebarFileClick, handleScrollToThread]);
 
   const handleSidebarCommentedFileClick = useCallback((path: string) => {
     const threadId = firstOpenThreadByFile.get(path);
@@ -560,17 +566,6 @@ export function DiffPage() {
   const handleActiveFileFromScroll = useCallback((path: string) => {
     setActiveFile(path);
   }, []);
-
-  if (error) {
-    return (
-      <div className="flex flex-col min-h-screen bg-bg text-text font-sans">
-        <div className="flex flex-col items-center justify-center p-12 text-deleted text-center">
-          <h2 className="text-xl mb-2">Failed to load diff</h2>
-          <p className="text-text-secondary">{error}</p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex flex-col h-screen bg-bg text-text font-sans">
@@ -607,7 +602,7 @@ export function DiffPage() {
         onSearchNext={goToNextMatch}
         onSearchPrev={goToPrevMatch}
       />
-      {isStale && <StaleDiffBanner onRefresh={handleRefreshDiff} />}
+      {(isStale || error) && <StaleDiffBanner onRefresh={handleRefreshDiff} message={error ? `Could not refresh diff: ${error}` : undefined} />}
       <div className="flex flex-1 overflow-hidden">
         {diff?.files.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2">

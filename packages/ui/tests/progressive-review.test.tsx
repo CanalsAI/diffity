@@ -6,6 +6,7 @@ import { parseDiff } from '../../parser/src/parse';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/lib/api';
 import { queryClient } from '../src/lib/query-client';
+import { diffOptions } from '../src/queries/diff';
 import DiffRoute, { clientLoader } from '../src/routes/diff';
 import type { CommentThread } from '../src/components/comments/types';
 
@@ -58,6 +59,23 @@ afterEach(() => {
 });
 
 describe('progressive review', () => {
+  it('keeps Pull available if the count refresh fails after a successful push', async () => {
+    vi.mocked(api.fetchReviewCommentCount).mockResolvedValueOnce(0).mockRejectedValue(new Error('Unavailable'));
+    vi.mocked(api.fetchThreads).mockResolvedValue([{
+      id: 'thread', filePath: path, status: 'open', side: 'new', startLine: 1, endLine: 1,
+      comments: [{ id: 'comment', body: 'Review note', author: { name: 'Reviewer', type: 'user' }, createdAt: '2026-01-01' }],
+    }]);
+    vi.spyOn(api, 'pushCommentsToGitHub').mockResolvedValue({ pushed: 1, failed: 0, skipped: 0, errors: [] });
+
+    renderReview();
+    fireEvent.click(await screen.findByRole('button', { name: '#42' }));
+    await screen.findByText('0 comments on GitHub');
+    fireEvent.click(screen.getByRole('button', { name: 'Push to PR' }));
+
+    await screen.findByText('Comment count unavailable');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Pull from PR' }).disabled).toBe(false);
+  });
+
   it('selects a file with spaces while loading and opens the PR dialog before comments arrive', async () => {
     const patch = Promise.withResolvers<typeof diff>();
     const threads = Promise.withResolvers<CommentThread[]>();
@@ -70,6 +88,7 @@ describe('progressive review', () => {
     const scrollIntoView = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true });
     try {
+      queryClient.setQueryData(diffOptions(false, 'work').queryKey, { ...diff, files: [], requestStartedAt: 0 });
       renderReview();
       const filter = await screen.findByPlaceholderText('Filter files...');
       fireEvent.change(filter, { target: { value: 'file name' } });
@@ -97,10 +116,14 @@ describe('progressive review', () => {
   it('keeps a newer Viewed click across an older filtered refresh, then accepts a fresh snapshot', async () => {
     vi.spyOn(api, 'markFileViewed').mockResolvedValue();
     renderReview();
-    await screen.findByRole('checkbox', { name: 'Viewed' });
+    const original = await screen.findByRole('checkbox', { name: 'Viewed' });
+    const filtered = Promise.withResolvers<typeof diff>();
+    vi.mocked(api.fetchDiff).mockReturnValueOnce(filtered.promise);
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByText('Hide whitespace'));
     await waitFor(() => expect(api.fetchDiff).toHaveBeenCalledWith(true, 'work'));
+    expect(screen.getByRole('checkbox', { name: 'Viewed' })).toBe(original);
+    await act(async () => filtered.resolve(diff));
     const checkbox = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Viewed' });
     const oldSnapshot = Promise.withResolvers<typeof diff>();
     vi.mocked(api.fetchDiff).mockClear().mockReturnValueOnce(oldSnapshot.promise);
@@ -119,10 +142,15 @@ describe('progressive review', () => {
   });
 
   it('shows a refresh action if the first edit arrives after an empty summary', async () => {
+    const oldPatch = Promise.withResolvers<typeof diff>();
+    vi.mocked(api.fetchDiff).mockReturnValueOnce(oldPatch.promise);
+    const pending = queryClient.prefetchQuery(diffOptions(false, 'work'));
     vi.mocked(api.fetchDiffSummary).mockResolvedValueOnce({ files: [], fileCount: 0, threshold: 500 });
     renderReview();
 
     expect(await screen.findByText('No changes found')).toBeDefined();
+    await act(async () => { oldPatch.resolve(diff); await pending; });
+    expect(screen.getByText('No changes found')).toBeDefined();
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
 
     expect(await screen.findByRole('checkbox', { name: 'Viewed' })).toBeDefined();

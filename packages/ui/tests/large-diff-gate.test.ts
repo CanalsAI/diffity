@@ -7,7 +7,7 @@ const { ensureQueryData, setQueryData, prefetchQuery, fetchDiffSummary } = vi.ho
   fetchDiffSummary: vi.fn(),
 }));
 
-vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData, prefetchQuery } }));
+vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData, prefetchQuery, removeQueries: vi.fn() } }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
   fetchDiffSummary,
