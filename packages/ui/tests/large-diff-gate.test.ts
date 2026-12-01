@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { ensureQueryData, getQueryData, setQueryData, fetchDiffSummary } = vi.hoisted(() => ({
+const { ensureQueryData, prefetchQuery, getQueryData, setQueryData, fetchDiffSummary } = vi.hoisted(() => ({
   ensureQueryData: vi.fn(),
+  prefetchQuery: vi.fn(),
   getQueryData: vi.fn(),
   setQueryData: vi.fn(),
   fetchDiffSummary: vi.fn(),
 }));
 
-vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, setQueryData, getQueryData } }));
+vi.mock('../src/lib/query-client', () => ({ queryClient: { ensureQueryData, prefetchQuery, setQueryData, getQueryData } }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
   fetchDiffSummary,
@@ -37,6 +38,7 @@ describe('diff revalidation', () => {
 
 describe('diff loader', () => {
   beforeEach(() => {
+    prefetchQuery.mockReset();
     ensureQueryData.mockReset();
     ensureQueryData.mockResolvedValue({ root: '/workspace', hostname: 'localhost' });
     getQueryData.mockReset();
@@ -90,6 +92,25 @@ describe('diff loader', () => {
 
     expect((await loading).largeDiff).toBeNull();
     expect(localStorage.getItem('diffity-changes:localhost:/workspace')).toBe('work');
+  });
+
+  it('starts the patch and review threads together on a bare diff URL', async () => {
+    prefetchQuery.mockReturnValue(new Promise(() => {}));
+    ensureQueryData.mockResolvedValue({ sessionId: 'review', capabilities: { reviews: true } });
+    let finishPatch!: () => void;
+    fetchDiffSummary.mockImplementation(() => new Promise(resolve => {
+      finishPatch = () => resolve({ fileCount: 1, threshold: 500 });
+    }));
+
+    const loading = load();
+    await vi.waitFor(() => {
+      expect(fetchDiffSummary).toHaveBeenCalledOnce();
+      expect(prefetchQuery).toHaveBeenCalledWith(expect.objectContaining({
+        queryKey: ['threads', 'review'],
+      }));
+    });
+    finishPatch();
+    await loading;
   });
 
   it('redirects a bare link before fetching the wrong summary or patch', async () => {
