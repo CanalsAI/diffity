@@ -119,7 +119,7 @@ export function filterTree(nodes: TreeNode[], search: string): TreeNode[] {
 
   for (const node of nodes) {
     if (node.type === 'file') {
-      if (node.path.toLowerCase().includes(lower)) {
+      if (node.path.toLowerCase().includes(lower) || (node.file?.status === 'renamed' && node.file.oldPath.toLowerCase().includes(lower))) {
         result.push(node);
       }
     } else {

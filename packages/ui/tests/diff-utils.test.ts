@@ -13,6 +13,18 @@ function makeFile(path: string, status: DiffFile['status'] = 'modified'): DiffFi
   };
 }
 
+describe('getAutoCollapsedPaths for renamed files', () => {
+  const renamed = (hunks: DiffHunk[]): DiffFile => ({ ...makeFile('new/name.ts', 'renamed'), oldPath: 'old/name.ts', hunks });
+  const hunk: DiffHunk = { header: '@@ -1 +1 @@', oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, lines: [] };
+
+  it.each([
+    { name: 'collapses a rename with no content changes', hunks: [], collapsed: true },
+    { name: 'keeps a rename with content changes expanded', hunks: [hunk], collapsed: false },
+  ])('$name', ({ hunks, collapsed }) => {
+    expect(getAutoCollapsedPaths([renamed(hunks)]).has('new/name.ts')).toBe(collapsed);
+  });
+});
+
 describe('getAutoCollapsedPaths', () => {
   it('collapses deleted files', () => {
     const files = [makeFile('src/old.ts', 'deleted'), makeFile('src/new.ts')];

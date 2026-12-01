@@ -222,11 +222,11 @@ export function unmarkFileViewed(filePath: string, ref?: string): Promise<void> 
   });
 }
 
-export function revertFile(filePath: string, isUntracked: boolean): Promise<void> {
+export function revertFile(filePath: string, isUntracked: boolean, oldPath?: string): Promise<void> {
   return apiVoid('/api/revert-file', {
     method: 'POST',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ filePath, isUntracked }),
+    body: JSON.stringify({ filePath, isUntracked, oldPath }),
   });
 }
 
