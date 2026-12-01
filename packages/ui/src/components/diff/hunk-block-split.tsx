@@ -129,8 +129,8 @@ function SplitCell(props: {
   const bgClass = expanded ? 'bg-diff-expanded-gutter' : getCellBg(line);
   const contentBgClass = expanded ? 'bg-diff-expanded-bg' : getCellBg(line);
   const lineNum = side === 'left' ? line.oldLineNumber : line.newLineNumber;
-  const syntaxKey = getSyntaxKey(line);
-  const tokens = syntaxMap?.get(syntaxKey);
+  const oldSideTokens = side === 'left' && line.type === 'context' ? syntaxMap?.get(`old-context-${line.oldLineNumber}`) : undefined;
+  const tokens = oldSideTokens ?? syntaxMap?.get(getSyntaxKey(line));
 
   return (
     <>

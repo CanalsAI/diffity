@@ -20,6 +20,11 @@ export function buildExpansionSyntaxMap(
       continue;
     }
     const key = `${line.type}-${line.type === 'delete' ? line.oldLineNumber : line.newLineNumber}`;
+    const oldContextKey = `old-context-${line.oldLineNumber}`;
+    const oldContext = line.type === 'context' ? fileSyntaxMap?.get(oldContextKey) : undefined;
+    if (oldContext) {
+      map.set(oldContextKey, oldContext);
+    }
     const known = fileSyntaxMap?.get(key);
     if (known) {
       map.set(key, known);

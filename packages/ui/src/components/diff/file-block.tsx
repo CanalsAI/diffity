@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { DiffHunk } from '@diffity/parser';
 import type { DiffFile, DiffLine as DiffLineType } from '@diffity/parser';
+import type { GrammarState } from 'shiki/types';
 import type { SyntaxToken } from '../../lib/syntax-token';
 import { useHighlighter } from '../../hooks/use-highlighter';
 import type { CommentSide, LineSelection } from '../comments/types';
@@ -156,8 +157,13 @@ export function FileBlock(props: FileBlockProps) {
   const isDiffHidden = isLargeDiff && !largeDiffExpanded && !forceRenderLargeDiff && allFileThreads.length === 0;
 
   const showCode = !collapsed && !isDiffHidden && !file.isBinary && file.hunks.length > 0;
-  const { highlight, ready, embedsLanguages } = useHighlighter(showCode ? filePath : null);
+  const { highlight, highlightSegment: highlightSegmentWithTheme, ready, embedsLanguages } = useHighlighter(showCode ? filePath : null);
   const highlightLine = useMemo(() => ready ? (code: string) => highlight(code, theme) : undefined, [ready, highlight, theme]);
+  const highlightSegment = useMemo(
+    () => ready ? (code: string, grammarState?: GrammarState) => highlightSegmentWithTheme(code, theme, grammarState) : undefined,
+    [ready, highlightSegmentWithTheme, theme],
+  );
+  const tailLoaderRef = useRef<(() => Promise<Map<string, SyntaxToken[]>>) | null>(null);
 
   const { anchoredThreads: fileThreads, orphanedThreads } = useMemo(() => {
     const diffLineNumbers = new Set<string>();
@@ -243,6 +249,7 @@ export function FileBlock(props: FileBlockProps) {
   const [syntaxMap, setSyntaxMap] = useState<Map<string, SyntaxToken[]> | undefined>(undefined);
 
   useEffect(() => {
+    tailLoaderRef.current = null;
     if (!highlightLine) {
       return;
     }
@@ -294,14 +301,15 @@ export function FileBlock(props: FileBlockProps) {
       : file.status === 'deleted' ? Promise.resolve(oldLinesFromHunks(file.hunks))
       : queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef));
     loadOldLines
-      .then(oldLines => buildFileSyntaxMap(file.hunks, oldLines, highlightLine))
+      .then(oldLines => highlightSegment && buildFileSyntaxMap(file.hunks, oldLines, highlightSegment, () => cancelled))
       .catch(() => null)
-      .then(fileMap => {
+      .then(fileSyntax => {
         if (cancelled) {
           return;
         }
-        if (fileMap) {
-          setSyntaxMap(fileMap);
+        if (fileSyntax) {
+          tailLoaderRef.current = fileSyntax.loadTail;
+          setSyntaxMap(fileSyntax.map);
         } else {
           requestAnimationFrame(processChunk);
         }
@@ -310,7 +318,16 @@ export function FileBlock(props: FileBlockProps) {
     return () => {
       cancelled = true;
     };
-  }, [file, highlightLine, embedsLanguages, queryClient, fileContentPath, baseRef]);
+  }, [file, highlightLine, highlightSegment, embedsLanguages, queryClient, fileContentPath, baseRef]);
+
+  useEffect(() => {
+    const loadTail = tailLoaderRef.current;
+    if (!loadTail || !expansions.has('bottom')) {
+      return;
+    }
+    tailLoaderRef.current = null;
+    loadTail().then(tail => setSyntaxMap(prev => prev && new Map([...prev, ...tail])));
+  }, [expansions, syntaxMap]);
 
   const gaps = useMemo(() => {
     if (isNewFile) {
