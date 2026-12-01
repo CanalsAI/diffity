@@ -107,7 +107,7 @@ function serveStatic(res: ServerResponse, filePath: string, checkout?: string) {
   const content = readFileSync(filePath);
   res.writeHead(200, { 'Content-Type': mime });
   res.end(checkout
-    ? content.toString().replace('</head>', `<meta name="diffity-checkout" content="${encodeURIComponent(checkout)}"></head>`)
+    ? content.toString().replace('<head>', `<head><meta name="diffity-checkout" content="${encodeURIComponent(checkout)}">`)
     : content);
 }
 
@@ -432,8 +432,17 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             const session = findOrCreateSession(ref);
             sessionId = session.id;
           }
+          let threads;
+          if (sessionId && capabilities.reviews && url.searchParams.get('includeThreads') === 'true') {
+            try {
+              threads = getThreadsForSession(sessionId);
+            } catch {
+              // The regular threads query can retry without blocking repo info.
+            }
+          }
           sendJson(res, {
             ...info,
+            threads,
             hostname: hostname(),
             description: refDescription,
             capabilities,
@@ -684,7 +693,6 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           filePath = join(filePath, 'index.html');
           if (pathname !== '/' && !url.searchParams.get('ref')) {
             if (registryInfo) checkout = `${hostname()}:${registryInfo.repoRoot}`;
-            res.setHeader('Link', '</api/info?ref=work>; rel=preload; as=fetch; crossorigin');
           }
         }
         if (!existsSync(filePath)) {

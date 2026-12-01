@@ -101,8 +101,8 @@ export async function fetchDiffFingerprint(ref?: string): Promise<string> {
   return json.fingerprint;
 }
 
-export function fetchRepoInfo(ref?: string): Promise<RepoInfo> {
-  return apiFetch(buildUrl('/api/info', { ref }));
+export function fetchRepoInfo(ref?: string, includeThreads = false): Promise<RepoInfo & { threads?: CommentThread[] }> {
+  return apiFetch(buildUrl('/api/info', { ref, includeThreads: includeThreads ? 'true' : undefined }));
 }
 
 export function openInEditor(filePath: string, line?: number): Promise<{ ok: boolean }> {
