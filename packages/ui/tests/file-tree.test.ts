@@ -54,6 +54,12 @@ describe('filterTree', () => {
 
     expect(flattenTreeFiles(filtered).map(file => file.path).filter(path => path !== 'other.ts')).toEqual(expected);
   });
+
+  it.each(['dev', 'null'])('does not match an added file by its /dev/null old path when searching "%s"', search => {
+    const added: DiffFile = { ...makeFile('src/fresh.ts'), oldPath: '/dev/null', status: 'added' };
+
+    expect(filterTree(buildFileTree([added]), search)).toEqual([]);
+  });
 });
 
 describe('sortFilesByTree', () => {
