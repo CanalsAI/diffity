@@ -97,7 +97,7 @@ interface ServerOptions {
   };
 }
 
-function serveStatic(res: ServerResponse, filePath: string) {
+function serveStatic(res: ServerResponse, filePath: string, checkout?: string) {
   if (!existsSync(filePath)) {
     sendError(res, 404, 'Not found');
     return;
@@ -106,7 +106,9 @@ function serveStatic(res: ServerResponse, filePath: string) {
   const mime = MIME_TYPES[ext] || 'application/octet-stream';
   const content = readFileSync(filePath);
   res.writeHead(200, { 'Content-Type': mime });
-  res.end(content);
+  res.end(checkout
+    ? content.toString().replace('</head>', `<meta name="diffity-checkout" content="${encodeURIComponent(checkout)}"></head>`)
+    : content);
 }
 
 function descriptionForRef(ref: string): string {
@@ -676,9 +678,11 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         }
 
         let filePath = join(uiDir, pathname);
+        let checkout: string | undefined;
         if (pathname === '/' || /^\/diff\/*$/.test(pathname)) {
           filePath = join(filePath, 'index.html');
           if (pathname !== '/' && !url.searchParams.get('ref')) {
+            if (registryInfo) checkout = `${hostname()}:${registryInfo.repoRoot}`;
             res.setHeader('Link', '</api/info?ref=work>; rel=preload; as=fetch; crossorigin');
           }
         }
@@ -687,7 +691,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         } else if (/^\/assets\/[^/]+-[\w-]{8}\.(?:js|css)$/.test(pathname)) {
           res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
         }
-        serveStatic(res, filePath);
+        serveStatic(res, filePath, checkout);
       } catch (err) {
         if (!res.headersSent) {
           sendError(res, 500, `${err instanceof Error ? err.message : err}`);

@@ -94,6 +94,29 @@ describe('diff loader', () => {
     expect(localStorage.getItem('diffity-changes:localhost:/workspace')).toBe('work');
   });
 
+  it('starts the default patch before info returns when the document identifies the checkout', async () => {
+    vi.stubGlobal('document', { head: { querySelector: () => ({ content: 'localhost%3A%2Fworkspace' }) } });
+    let finishInfo!: (value: unknown) => void;
+    ensureQueryData.mockReturnValueOnce(new Promise(resolve => { finishInfo = resolve; }));
+    fetchDiffSummary.mockResolvedValue({ fileCount: 1, threshold: 500 });
+
+    const loading = load();
+    await vi.waitFor(() => expect(fetchDiffSummary).toHaveBeenCalledWith('work', true, expect.any(AbortSignal)));
+    finishInfo({ root: '/workspace', hostname: 'localhost' });
+    expect((await loading).ref).toBe('work');
+  });
+
+  it('restores the hinted checkout’s saved ref before fetching a patch', async () => {
+    vi.stubGlobal('document', { head: { querySelector: () => ({ content: 'first%3A%2Fmy%20repo' }) } });
+    localStorage.setItem('diffity-changes:first:/my repo', 'staged');
+    localStorage.setItem('diffity-changes:second:/my repo', 'unstaged');
+
+    await expect(load()).rejects.toMatchObject({ headers: new Headers({ Location: '/diff?ref=staged' }) });
+
+    expect(fetchDiffSummary).not.toHaveBeenCalled();
+    expect(ensureQueryData).not.toHaveBeenCalled();
+  });
+
   it('starts the patch and review threads together on a bare diff URL', async () => {
     prefetchQuery.mockReturnValue(new Promise(() => {}));
     ensureQueryData.mockResolvedValue({ sessionId: 'review', capabilities: { reviews: true } });
