@@ -169,7 +169,7 @@ export async function loadHighlighter(lang: BundledLanguage) {
       : ALL_LANGS;
     await Promise.allSettled(optional.map(loadLanguage));
   }
-  return highlighter;
+  return { highlighter, embedsLanguages: embedded.length > 0 || grammars.default.some(grammar => grammar.embeddedLangs?.length) };
 }
 
 export interface HighlightedTokens {
@@ -178,14 +178,15 @@ export interface HighlightedTokens {
 
 export function useHighlighter(filePath: string | null) {
   const lang = filePath ? getLang(filePath) : null;
-  const [loaded, setLoaded] = useState<{ lang: BundledLanguage; highlighter: Highlighter } | null>(null);
+  const [loaded, setLoaded] = useState<{ lang: BundledLanguage; highlighter: Highlighter; embedsLanguages: boolean } | null>(null);
   const highlighter = loaded && loaded.lang === lang ? loaded.highlighter : null;
+  const embedsLanguages = loaded?.lang === lang && loaded.embedsLanguages;
 
   useEffect(() => {
     if (!lang) return;
     let active = true;
-    loadHighlighter(lang).then(highlighter => {
-      if (active) setLoaded({ lang, highlighter });
+    loadHighlighter(lang).then(({ highlighter, embedsLanguages }) => {
+      if (active) setLoaded({ lang, highlighter, embedsLanguages });
     }).catch(() => { /* Leave the file as plain text if its grammar is unavailable. */ });
     return () => { active = false; };
   }, [lang]);
@@ -215,5 +216,5 @@ export function useHighlighter(filePath: string | null) {
     }
   }, [highlighter, lang]);
 
-  return { highlight, ready: highlighter !== null };
+  return { highlight, ready: highlighter !== null, embedsLanguages };
 }

@@ -61,7 +61,7 @@ export function HunkWithGap(props: HunkWithGapProps) {
     ...(gapExpansion?.linesFromBottom || []),
   ];
   const expansionSyntaxMap = allExpansionLines.length > 0
-    ? buildExpansionSyntaxMap(allExpansionLines, highlightLine)
+    ? buildExpansionSyntaxMap(allExpansionLines, highlightLine, syntaxMap)
     : undefined;
 
   const commentProps = {

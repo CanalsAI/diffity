@@ -11,6 +11,7 @@ import { revertHunk as apiRevertHunk } from '../../lib/api';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { computeGaps, createContextLines, getExpandRange, type ExpandableGap } from '../../lib/context-expansion';
 import { fileContentOptions } from '../../queries/file';
+import { buildFileSyntaxMap, oldLinesFromHunks } from '../../lib/file-syntax';
 import type { CommentActions } from '../../hooks/use-comment-actions';
 import type { CommentThread } from '../comments/types';
 import { GENERAL_THREAD_FILE_PATH, DEFAULT_AUTHOR } from '../comments/types';
@@ -155,7 +156,7 @@ export function FileBlock(props: FileBlockProps) {
   const isDiffHidden = isLargeDiff && !largeDiffExpanded && !forceRenderLargeDiff && allFileThreads.length === 0;
 
   const showCode = !collapsed && !isDiffHidden && !file.isBinary && file.hunks.length > 0;
-  const { highlight, ready } = useHighlighter(showCode ? filePath : null);
+  const { highlight, ready, embedsLanguages } = useHighlighter(showCode ? filePath : null);
   const highlightLine = useMemo(() => ready ? (code: string) => highlight(code, theme) : undefined, [ready, highlight, theme]);
 
   const { anchoredThreads: fileThreads, orphanedThreads } = useMemo(() => {
@@ -282,12 +283,34 @@ export function FileBlock(props: FileBlockProps) {
       }
     };
 
-    requestAnimationFrame(processChunk);
+    if (!embedsLanguages) {
+      requestAnimationFrame(processChunk);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const loadOldLines = file.status === 'added' ? Promise.resolve([])
+      : file.status === 'deleted' ? Promise.resolve(oldLinesFromHunks(file.hunks))
+      : queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef));
+    loadOldLines
+      .then(oldLines => buildFileSyntaxMap(file.hunks, oldLines, highlightLine))
+      .catch(() => null)
+      .then(fileMap => {
+        if (cancelled) {
+          return;
+        }
+        if (fileMap) {
+          setSyntaxMap(fileMap);
+        } else {
+          requestAnimationFrame(processChunk);
+        }
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [file, highlightLine]);
+  }, [file, highlightLine, embedsLanguages, queryClient, fileContentPath, baseRef]);
 
   const gaps = useMemo(() => {
     if (isNewFile) {
@@ -594,7 +617,7 @@ export function FileBlock(props: FileBlockProps) {
                   ...(bottomExpansion?.linesFromTop ?? []),
                   ...(bottomExpansion?.linesFromBottom ?? []),
                 ];
-                const bottomSyntaxMap = buildExpansionSyntaxMap(bottomLines, highlightLine);
+                const bottomSyntaxMap = buildExpansionSyntaxMap(bottomLines, highlightLine, syntaxMap);
                 const bottomCommentProps = {
                   isLineSelected, onLineMouseDown: handleLineMouseDown, onLineMouseEnter: handleLineMouseEnter,
                   onCommentClick: handleCommentClick, threads: fileThreads, pendingSelection: filePendingSelection,
