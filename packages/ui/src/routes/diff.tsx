@@ -2,6 +2,7 @@ import { redirect, useRouteError, useNavigate, type ShouldRevalidateFunctionArgs
 import type { Route } from "./+types/diff";
 import { queryClient } from "../lib/query-client";
 import { diffOptions } from "../queries/diff";
+import { reviewThreadsOptions } from "../hooks/use-review-threads";
 import { repoInfoOptions } from "../queries/info";
 import { viewedOptions } from "../queries/viewed";
 import { DiffPage } from "../components/diff/diff-page";
@@ -26,7 +27,11 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   const url = new URL(request.url);
   const ref = url.searchParams.get("ref") || "work";
   const view = getViewMode(url.searchParams.get("view"));
-  const selection = syncRefSelection(url, ref);
+  const selection = syncRefSelection(url, ref).then(info => {
+    if (info.capabilities?.reviews && info.sessionId && !request.signal.aborted) {
+      void queryClient.prefetchQuery(reviewThreadsOptions(info.sessionId));
+    }
+  });
   // A bare link can redirect to a saved ref before any diff work is needed.
   if (!url.searchParams.get("ref")) await selection;
 
@@ -52,6 +57,7 @@ async function syncRefSelection(url: URL, ref: string) {
     url.searchParams.delete("load");
     throw redirect(`${url.pathname}${url.search}${url.hash}`);
   }
+  return info;
 }
 
 async function loadDiff(ref: string, loadToken: string | null, signal: AbortSignal) {

@@ -1,12 +1,17 @@
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, skipToken, useQuery } from '@tanstack/react-query';
 import { fetchThreads } from '../lib/api';
-import type { CommentThread } from '../components/comments/types';
+
+const pollInterval = 2000;
+
+export function reviewThreadsOptions(sessionId: string | null | undefined) {
+  return queryOptions({
+    queryKey: ['threads', sessionId],
+    queryFn: sessionId ? () => fetchThreads(sessionId) : skipToken,
+    staleTime: pollInterval,
+    refetchInterval: pollInterval,
+  });
+}
 
 export function useReviewThreads(sessionId: string | null | undefined) {
-  return useQuery<CommentThread[]>({
-    queryKey: ['threads', sessionId],
-    queryFn: () => fetchThreads(sessionId!),
-    enabled: !!sessionId,
-    refetchInterval: 2000,
-  });
+  return useQuery(reviewThreadsOptions(sessionId));
 }
