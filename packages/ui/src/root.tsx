@@ -7,6 +7,7 @@ import { queryClient } from "./lib/query-client";
 import { ErrorPage } from "./components/error-page";
 import "nprogress/nprogress.css";
 import "./styles/app.css";
+import preloadDiff from "./lib/preload-diff.js?raw";
 
 // Resolve the theme before first paint — stored choice, then the `?theme=`
 // param. Routes only render after their loader has fetched data, so applying it
@@ -25,6 +26,7 @@ export function Layout(props: { children: React.ReactNode }) {
         <title>diffity</title>
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
+        <script dangerouslySetInnerHTML={{ __html: preloadDiff }} />
         <Meta />
         <Links />
       </head>

@@ -31,7 +31,7 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   const hint = explicitRef ? undefined : globalThis.document?.head?.querySelector<HTMLMetaElement>('meta[name="diffity-checkout"]')?.content;
   if (hint) syncRefSelection(url, ref, decodeURIComponent(hint));
 
-  const selection = queryClient.ensureQueryData(repoInfoOptions(ref)).then(info => {
+  const selection = queryClient.ensureQueryData(repoInfoOptions(ref, true)).then(info => {
     if (!hint) syncRefSelection(url, ref, `${info.hostname}:${info.root}`);
     if (info.capabilities?.reviews && info.sessionId && !request.signal.aborted) {
       void queryClient.prefetchQuery(reviewThreadsOptions(info.sessionId));
