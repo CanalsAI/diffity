@@ -27,24 +27,28 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   const url = new URL(request.url);
   const ref = url.searchParams.get("ref") || "work";
   const view = getViewMode(url.searchParams.get("view"));
-  const selection = syncRefSelection(url, ref).then(info => {
+  const explicitRef = !!url.searchParams.get("ref");
+  const hint = explicitRef ? undefined : globalThis.document?.head?.querySelector<HTMLMetaElement>('meta[name="diffity-checkout"]')?.content;
+  if (hint) syncRefSelection(url, ref, decodeURIComponent(hint));
+
+  const selection = queryClient.ensureQueryData(repoInfoOptions(ref)).then(info => {
+    if (!hint) syncRefSelection(url, ref, `${info.hostname}:${info.root}`);
     if (info.capabilities?.reviews && info.sessionId && !request.signal.aborted) {
       void queryClient.prefetchQuery(reviewThreadsOptions(info.sessionId));
     }
   });
   // A bare link can redirect to a saved ref before any diff work is needed.
-  if (!url.searchParams.get("ref")) await selection;
+  if (!explicitRef && !hint) await selection;
 
   const [, largeDiff] = await Promise.all([selection, loadDiff(ref, url.searchParams.get("load"), request.signal)]);
   return { ref, view, largeDiff };
 }
 
-async function syncRefSelection(url: URL, ref: string) {
-  const info = await queryClient.ensureQueryData(repoInfoOptions(ref));
+function syncRefSelection(url: URL, ref: string, checkout: string) {
   let storedRef: string | null = null;
 
   try {
-    const storageKey = `diffity-changes:${info.hostname}:${info.root}`;
+    const storageKey = `diffity-changes:${checkout}`;
     if (!url.searchParams.get("ref")) {
       storedRef = localStorage.getItem(storageKey);
     } else if (isWorkingTreeRef(ref)) {
@@ -57,7 +61,6 @@ async function syncRefSelection(url: URL, ref: string) {
     url.searchParams.delete("load");
     throw redirect(`${url.pathname}${url.search}${url.hash}`);
   }
-  return info;
 }
 
 async function loadDiff(ref: string, loadToken: string | null, signal: AbortSignal) {
