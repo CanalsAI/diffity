@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { exec, execLarge, execLines, execWithStdin } from './exec.js';
 
 export function getDiff(args: string[] = []): string {
@@ -64,6 +65,34 @@ export function getDiffFiles(ref: string): string[] {
     return [...new Set([...tracked, ...untracked])];
   }
   return tracked;
+}
+
+export function getDiffSummary(ref: string, patchLimit: number | undefined, atRepoRoot: boolean) {
+  const { args, includeUntracked } = resolveDiffArgs(ref);
+  const changes = execLarge(['git diff --name-status', ...args].join(' ')).split('\n').filter(Boolean);
+  const tracked = changes.map(change => change.slice(change.lastIndexOf('\t') + 1));
+  const untracked = includeUntracked ? getUntrackedFiles() : [];
+  const fileCount = includeUntracked ? new Set([...tracked, ...untracked]).size : tracked.length;
+  if (patchLimit === undefined || fileCount > patchLimit) return { fileCount };
+
+  // Only a working-tree diff benefits from avoiding a second checkout scan.
+  // Keep Git's full candidate set for renames and copies, and let Git decode quoted paths.
+  const canScope = atRepoRoot && ref !== 'staged' && !ref.includes('..')
+    && changes.every(change => /^M\t[^"]/.test(change) && !change.includes('\uFFFD'));
+  const patch = canScope ? getDiffForPaths(args, tracked) : getDiff(args);
+  return { fileCount, patch: untracked.length ? patch + '\n' + getUntrackedDiff(untracked) : patch };
+}
+
+function getDiffForPaths(args: string[], paths: string[]): string {
+  if (!paths.length) return '';
+  try {
+    return execFileSync('git', ['--literal-pathspecs', 'diff', ...args, '--', ...paths], {
+      encoding: 'utf8', stdio: 'pipe', maxBuffer: 50 * 1024 * 1024,
+    });
+  } catch {
+    // Git pathspec settings or OS argument limits can reject the scoped command.
+    return getDiff(args);
+  }
 }
 
 export function getDiffStat(args: string[] = []): string {

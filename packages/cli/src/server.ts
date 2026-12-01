@@ -13,7 +13,7 @@ import { dirname } from 'node:path';
 import { parseDiff, type ParsedDiff } from '@diffity/parser';
 import {
   getDiff,
-  getDiffFiles,
+  getDiffSummary,
   getDiffStatForRef,
   getDiffStat,
   getUntrackedFiles,
@@ -370,14 +370,15 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
 
         if (pathname === '/api/diff/summary') {
           const ref = url.searchParams.get('ref') || effectiveRef || 'work';
-          const fileCount = getDiffFiles(ref).length;
+          const patchLimit = url.searchParams.get('includeDiff') === 'true' ? LARGE_DIFF_FILE_THRESHOLD : undefined;
+          const { fileCount, patch } = getDiffSummary(ref, patchLimit, registryInfo?.repoRoot === process.cwd());
           const summary = { fileCount, threshold: LARGE_DIFF_FILE_THRESHOLD };
-          if (url.searchParams.get('includeDiff') !== 'true' || fileCount > LARGE_DIFF_FILE_THRESHOLD) {
+          if (patch === undefined) {
             sendJson(res, summary);
             return;
           }
 
-          const diff = readRefDiff(ref);
+          const diff = enrichWithLineCounts(parseDiff(patch), resolveBaseRef(ref));
           sendJson(res, { ...summary, diff, viewed: tryReadViewedForDiff(ref, diff) });
           return;
         }
