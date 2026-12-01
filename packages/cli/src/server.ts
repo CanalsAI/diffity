@@ -13,11 +13,12 @@ import { dirname } from 'node:path';
 import { parseDiff, type ParsedDiff } from '@diffity/parser';
 import {
   getDiff,
+  getDiffWithUntracked,
   getDiffSummary,
   getDiffStatForRef,
   getDiffStat,
   getUntrackedFiles,
-  getUntrackedDiff,
+  getUntrackedSignature,
   getRepoInfo,
   getFileContent,
   getStagedFiles,
@@ -165,14 +166,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   }
 
   function getFullDiff(args: string[]): string {
-    let raw = getDiff(args);
-    if (includeUntracked) {
-      const untrackedFiles = getUntrackedFiles();
-      if (untrackedFiles.length > 0) {
-        raw += '\n' + getUntrackedDiff(untrackedFiles);
-      }
-    }
-    return raw;
+    return includeUntracked ? getDiffWithUntracked(args) : getDiff(args);
   }
 
   // Per-file content hash for the current diff, keyed by display path. Built from the
@@ -245,12 +239,12 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         if (pathname === '/api/revert-file' && req.method === 'POST') {
           try {
             const body = JSON.parse(await readBody(req));
-            const { filePath: path, isUntracked } = body;
+            const { filePath: path, isUntracked, oldPath } = body;
             if (!path || typeof path !== 'string') {
               sendError(res, 400, 'Missing filePath');
               return;
             }
-            revertFile(path, !!isUntracked);
+            revertFile(path, !!isUntracked, typeof oldPath === 'string' ? oldPath : undefined);
             sendJson(res, { ok: true });
           } catch (err) {
             sendError(res, 500, `Failed to revert file: ${err}`);
@@ -346,7 +340,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           } else {
             stat = getDiffStat(diffArgs);
             if (includeUntracked) {
-              stat += '\n' + getUntrackedFiles().join('\n');
+              stat += '\n' + getUntrackedSignature();
             }
           }
           const hash = createHash('sha1')

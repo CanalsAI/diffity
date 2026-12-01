@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiffFile } from '@diffity/parser';
-import { buildFileTree, filterTreeToPaths, sortFilesByTree } from '../src/lib/file-tree';
+import { buildFileTree, filterTree, filterTreeToPaths, flattenTreeFiles, sortFilesByTree } from '../src/lib/file-tree';
 
 function makeFile(path: string): DiffFile {
   return {
@@ -39,6 +39,20 @@ describe('filterTreeToPaths', () => {
     const tree = buildFileTree([makeFile('src/app.ts')]);
 
     expect(filterTreeToPaths(tree, new Set(['docs/readme.md']))).toEqual([]);
+  });
+});
+
+describe('filterTree', () => {
+  it.each([
+    { search: 'old-name', expected: ['new/place.ts'] },
+    { search: 'place', expected: ['new/place.ts'] },
+    { search: 'missing', expected: [] },
+  ])('matches a renamed file by either path when searching "$search"', ({ search, expected }) => {
+    const renamed: DiffFile = { ...makeFile('new/place.ts'), oldPath: 'old/old-name.ts', status: 'renamed' };
+
+    const filtered = filterTree(buildFileTree([renamed, makeFile('other.ts')]), search);
+
+    expect(flattenTreeFiles(filtered).map(file => file.path).filter(path => path !== 'other.ts')).toEqual(expected);
   });
 });
 

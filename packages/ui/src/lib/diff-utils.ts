@@ -89,7 +89,7 @@ function getTotalLineCount(file: DiffFile): number {
 }
 
 function isAutoCollapsible(file: DiffFile): boolean {
-  if (file.status === 'deleted' || file.status === 'renamed') {
+  if (file.status === 'deleted' || (file.status === 'renamed' && file.hunks.length === 0)) {
     return true;
   }
 

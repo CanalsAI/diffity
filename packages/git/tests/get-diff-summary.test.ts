@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getDiffSummary, resolveRef } from '../src/diff.js';
+import { getDiffFiles, getDiffSummary, getUntrackedSignature, resolveRef, revertFile } from '../src/diff.js';
 
 const cwd = process.cwd();
 let repo: string;
@@ -52,6 +52,54 @@ it('preserves both sides of a rename in the working-tree patch', () => {
 
   expect(summary.fileCount).toBe(1);
   expect(summary.patch).toContain('rename from [item].txt\nrename to renamed.txt');
+});
+
+it('reports an unstaged move as a rename with its content changes', () => {
+  writeFileSync('[item].txt', 'before\nmore\n');
+  git('commit', '-qam', 'grow');
+  mkdirSync('moved');
+  renameSync('[item].txt', 'moved/item.txt');
+  appendFileSync('moved/item.txt', 'extra\n');
+
+  const summary = getDiffSummary('work', 5, true);
+
+  expect(summary.fileCount).toBe(1);
+  expect(summary.patch).toContain('rename from [item].txt\nrename to moved/item.txt');
+  expect(summary.patch).toContain('+extra');
+  expect(resolveRef('work')).toBe(summary.patch);
+  expect(execFileSync('git', ['status', '--short']).toString()).toContain('?? moved/');
+});
+
+it('lists an unstaged move by its new path only', () => {
+  writeFileSync('[item].txt', 'before\n');
+  mkdirSync('moved');
+  renameSync('[item].txt', 'moved/item.txt');
+
+  expect(getDiffFiles('work')).toEqual(['moved/item.txt']);
+});
+
+it('changes the untracked signature when an untracked file is edited', () => {
+  writeFileSync('new.txt', 'one\n');
+  const before = getUntrackedSignature();
+
+  writeFileSync('new.txt', 'one\ntwo\n');
+
+  expect(getUntrackedSignature()).not.toBe(before);
+});
+
+it.each([
+  { name: 'unstaged', stage: false },
+  { name: 'staged', stage: true },
+])('restores the original file when reverting a $name move', ({ stage }) => {
+  writeFileSync('[item].txt', 'before\n');
+  renameSync('[item].txt', 'renamed.txt');
+  if (stage) git('add', '-A');
+
+  revertFile('renamed.txt', !stage, '[item].txt');
+
+  expect(execFileSync('git', ['status', '--short']).toString()).toBe('');
+  expect(existsSync('renamed.txt')).toBe(false);
+  expect(readFileSync('[item].txt', 'utf8')).toBe('before\n');
 });
 
 it.each([undefined, 0])('returns only the count with a patch limit of %s', limit => {

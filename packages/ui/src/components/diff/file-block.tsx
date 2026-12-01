@@ -490,6 +490,9 @@ export function FileBlock(props: FileBlockProps) {
           )}
         </button>
         {file.status !== 'modified' && <StatusBadge status={file.status} />}
+        {showRename && file.similarityIndex !== undefined && file.similarityIndex < 100 && (
+          <span className="shrink-0 text-xs text-text-muted">{file.similarityIndex}% similar</span>
+        )}
         {file.isBinary && <Badge className="bg-bg-tertiary text-text-muted">Binary</Badge>}
         <div className="ml-auto flex items-center gap-2.5 shrink-0">
           {!file.isBinary && gaps.some(gap => getGapRemaining(gap).total > 0) && (
@@ -552,7 +555,7 @@ export function FileBlock(props: FileBlockProps) {
             <div className="p-4 text-center text-text-muted italic">
               {file.oldMode && file.newMode
                 ? `File mode changed from ${file.oldMode} to ${file.newMode}`
-                : 'No content changes'}
+                : showRename ? 'Renamed without content changes' : 'No content changes'}
             </div>
           ) : isDiffHidden ? (
             <div className="flex items-center justify-center gap-3 py-6 px-4 text-sm text-text-muted">

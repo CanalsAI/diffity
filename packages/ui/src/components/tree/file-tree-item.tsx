@@ -49,6 +49,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
   const isReviewed = reviewedFiles.has(node.path);
   const threadCount = commentCountsByFile.get(node.path) ?? 0;
   const hasComments = threadCount > 0;
+  const renamedFrom = node.file?.status === 'renamed' && node.file.oldPath !== node.file.newPath ? node.file.oldPath : null;
 
   return (
     <button
@@ -60,6 +61,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
         isReviewed && 'opacity-50'
       )}
       style={{ paddingLeft: `${paddingLeft + 15}px` }}
+      title={renamedFrom ? `${renamedFrom} → ${node.path}` : undefined}
       onClick={() => onFileClick(node.path)}
       onContextMenu={(e) => {
         if (!onExpandOnly) {
@@ -76,8 +78,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
       }}
     >
       {node.file ? <StatusBadge status={node.file.status} compact /> : <FileIcon className="w-4 h-4 shrink-0 text-text-muted" />}
-      <span className={cn('flex-1 min-w-0 truncate text-text', isReviewed && 'line-through')}>
-        {node.name}
+      <span className="flex-1 min-w-0">
+        <span className={cn('block truncate text-text', isReviewed && 'line-through')}>{node.name}</span>
+        {renamedFrom && <span className="block truncate text-[11px] leading-tight text-text-muted">← {renamedFrom}</span>}
       </span>
       {hasComments && (
         <span
