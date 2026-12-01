@@ -13,12 +13,9 @@ if (/^\/diff\/*$/.test(location.pathname)) {
   const query = new URLSearchParams({ ref: ref || 'work' });
   const urls = ['/api/info?' + query + '&includeThreads=true'];
   if (ref) urls.push('/api/diff/summary?' + query + '&includeDiff=true');
-  for (const url of urls) {
+  for (const href of urls) {
     const link = document.createElement('link');
-    link.rel = 'preload';
-    link.as = 'fetch';
-    link.crossOrigin = 'anonymous';
-    link.href = url;
+    Object.assign(link, { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href });
     document.head.appendChild(link);
   }
 }
