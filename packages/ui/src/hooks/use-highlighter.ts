@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { bundledLanguages, getSingletonHighlighter, type Highlighter, type BundledLanguage } from 'shiki';
+import type { GrammarState } from 'shiki/types';
 
 const LANG_MAP: Record<string, BundledLanguage> = {
   ts: 'typescript',
@@ -169,28 +170,34 @@ export async function loadHighlighter(lang: BundledLanguage) {
       : ALL_LANGS;
     await Promise.allSettled(optional.map(loadLanguage));
   }
-  return highlighter;
+  return { highlighter, embedsLanguages: embedded.length > 0 || grammars.default.some(grammar => grammar.embeddedLangs?.length) };
 }
 
 export interface HighlightedTokens {
   tokens: { text: string; color?: string }[];
 }
 
+export interface HighlightedSegment {
+  lines: HighlightedTokens[];
+  state: GrammarState | undefined;
+}
+
 export function useHighlighter(filePath: string | null) {
   const lang = filePath ? getLang(filePath) : null;
-  const [loaded, setLoaded] = useState<{ lang: BundledLanguage; highlighter: Highlighter } | null>(null);
+  const [loaded, setLoaded] = useState<{ lang: BundledLanguage; highlighter: Highlighter; embedsLanguages: boolean } | null>(null);
   const highlighter = loaded && loaded.lang === lang ? loaded.highlighter : null;
+  const embedsLanguages = loaded?.lang === lang && loaded.embedsLanguages;
 
   useEffect(() => {
     if (!lang) return;
     let active = true;
-    loadHighlighter(lang).then(highlighter => {
-      if (active) setLoaded({ lang, highlighter });
+    loadHighlighter(lang).then(({ highlighter, embedsLanguages }) => {
+      if (active) setLoaded({ lang, highlighter, embedsLanguages });
     }).catch(() => { /* Leave the file as plain text if its grammar is unavailable. */ });
     return () => { active = false; };
   }, [lang]);
 
-  const highlight = useCallback((code: string, theme: 'light' | 'dark'): HighlightedTokens[] | null => {
+  const highlightSegment = useCallback((code: string, theme: 'light' | 'dark', grammarState?: GrammarState): HighlightedSegment | null => {
     if (!highlighter || !lang) {
       return null;
     }
@@ -202,18 +209,27 @@ export function useHighlighter(filePath: string | null) {
         lang,
         theme: shikiTheme,
         colorReplacements: theme === 'dark' ? DARK_COLOR_REPLACEMENTS : undefined,
+        grammarState,
       });
 
-      return result.tokens.map(line => ({
-        tokens: line.map(token => ({
-          text: token.content,
-          color: token.color,
+      return {
+        lines: result.tokens.map(line => ({
+          tokens: line.map(token => ({
+            text: token.content,
+            color: token.color,
+          })),
         })),
-      }));
+        state: highlighter.getLastGrammarState(result.tokens),
+      };
     } catch {
       return null;
     }
   }, [highlighter, lang]);
 
-  return { highlight, ready: highlighter !== null };
+  const highlight = useCallback(
+    (code: string, theme: 'light' | 'dark'): HighlightedTokens[] | null => highlightSegment(code, theme)?.lines ?? null,
+    [highlightSegment],
+  );
+
+  return { highlight, highlightSegment, ready: highlighter !== null, embedsLanguages };
 }

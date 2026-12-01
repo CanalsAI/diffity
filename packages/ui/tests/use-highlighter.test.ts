@@ -31,6 +31,17 @@ it('loads Svelte preprocessors without expanding nested Markdown fences', async 
   expect(requestedLanguages()).not.toContain('python');
 });
 
+it.each<[BundledLanguage, boolean]>([
+  ['svelte', true],
+  ['html', true],
+  ['markdown', true],
+  ['typescript', false],
+  ['python', false],
+])('reports that %s embeds other languages: %s', async (lang, expected) => {
+  const { loadHighlighter } = await import('../src/hooks/use-highlighter');
+  expect((await loadHighlighter(lang)).embedsLanguages).toBe(expected);
+});
+
 it.each<[BundledLanguage, BundledLanguage, string, string]>([
   ['mdx', 'tsx', 'export const Card = () => <div>Hello</div>', 'div'],
   ['markdown', 'yaml', '---\ndraft: true\n---', 'true'],
@@ -41,7 +52,7 @@ it.each<[BundledLanguage, BundledLanguage, string, string]>([
 ])('loads %s with embedded %s coloring', async (lang, embedded, source, expectedToken) => {
   const { loadHighlighter } = await import('../src/hooks/use-highlighter');
 
-  const highlighter = await loadHighlighter(lang);
+  const { highlighter } = await loadHighlighter(lang);
   const { tokens, fg } = highlighter.codeToTokens(source, { lang, theme: 'github-dark-default' });
 
   expect(requestedLanguages()).toContain(embedded);

@@ -9,6 +9,7 @@ import { renderSplitRows } from './hunk-block-split';
 export function buildExpansionSyntaxMap(
   lines: DiffLineType[],
   highlightLine?: (code: string) => HighlightedTokens[] | null,
+  fileSyntaxMap?: Map<string, SyntaxToken[]>,
 ): Map<string, SyntaxToken[]> {
   const map = new Map<string, SyntaxToken[]>();
   if (!highlightLine) {
@@ -18,11 +19,21 @@ export function buildExpansionSyntaxMap(
     if (!line.content) {
       continue;
     }
+    const key = `${line.type}-${line.type === 'delete' ? line.oldLineNumber : line.newLineNumber}`;
+    const oldContextKey = `old-context-${line.oldLineNumber}`;
+    const oldContext = line.type === 'context' ? fileSyntaxMap?.get(oldContextKey) : undefined;
+    if (oldContext) {
+      map.set(oldContextKey, oldContext);
+    }
+    const known = fileSyntaxMap?.get(key);
+    if (known) {
+      map.set(key, known);
+      continue;
+    }
     const highlighted = highlightLine(line.content);
     if (!highlighted || highlighted.length === 0) {
       continue;
     }
-    const key = `${line.type}-${line.type === 'delete' ? line.oldLineNumber : line.newLineNumber}`;
     map.set(key, highlighted[0].tokens);
   }
   return map;

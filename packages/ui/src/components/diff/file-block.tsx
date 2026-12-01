@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { DiffHunk } from '@diffity/parser';
 import type { DiffFile, DiffLine as DiffLineType } from '@diffity/parser';
+import type { GrammarState } from 'shiki/types';
 import type { SyntaxToken } from '../../lib/syntax-token';
 import { useHighlighter } from '../../hooks/use-highlighter';
 import type { CommentSide, LineSelection } from '../comments/types';
@@ -11,6 +12,7 @@ import { revertHunk as apiRevertHunk } from '../../lib/api';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { computeGaps, createContextLines, getExpandRange, type ExpandableGap } from '../../lib/context-expansion';
 import { fileContentOptions } from '../../queries/file';
+import { buildFileSyntaxMap, oldLinesFromHunks } from '../../lib/file-syntax';
 import type { CommentActions } from '../../hooks/use-comment-actions';
 import type { CommentThread } from '../comments/types';
 import { GENERAL_THREAD_FILE_PATH, DEFAULT_AUTHOR } from '../comments/types';
@@ -155,8 +157,13 @@ export function FileBlock(props: FileBlockProps) {
   const isDiffHidden = isLargeDiff && !largeDiffExpanded && !forceRenderLargeDiff && allFileThreads.length === 0;
 
   const showCode = !collapsed && !isDiffHidden && !file.isBinary && file.hunks.length > 0;
-  const { highlight, ready } = useHighlighter(showCode ? filePath : null);
+  const { highlight, highlightSegment: highlightSegmentWithTheme, ready, embedsLanguages } = useHighlighter(showCode ? filePath : null);
   const highlightLine = useMemo(() => ready ? (code: string) => highlight(code, theme) : undefined, [ready, highlight, theme]);
+  const highlightSegment = useMemo(
+    () => ready ? (code: string, grammarState?: GrammarState) => highlightSegmentWithTheme(code, theme, grammarState) : undefined,
+    [ready, highlightSegmentWithTheme, theme],
+  );
+  const tailLoaderRef = useRef<(() => Promise<Map<string, SyntaxToken[]>>) | null>(null);
 
   const { anchoredThreads: fileThreads, orphanedThreads } = useMemo(() => {
     const diffLineNumbers = new Set<string>();
@@ -242,6 +249,7 @@ export function FileBlock(props: FileBlockProps) {
   const [syntaxMap, setSyntaxMap] = useState<Map<string, SyntaxToken[]> | undefined>(undefined);
 
   useEffect(() => {
+    tailLoaderRef.current = null;
     if (!highlightLine) {
       return;
     }
@@ -282,12 +290,44 @@ export function FileBlock(props: FileBlockProps) {
       }
     };
 
-    requestAnimationFrame(processChunk);
+    if (!embedsLanguages) {
+      requestAnimationFrame(processChunk);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const loadOldLines = file.status === 'added' ? Promise.resolve([])
+      : file.status === 'deleted' ? Promise.resolve(oldLinesFromHunks(file.hunks))
+      : queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef));
+    loadOldLines
+      .then(oldLines => highlightSegment && buildFileSyntaxMap(file.hunks, oldLines, highlightSegment, () => cancelled))
+      .catch(() => null)
+      .then(fileSyntax => {
+        if (cancelled) {
+          return;
+        }
+        if (fileSyntax) {
+          tailLoaderRef.current = fileSyntax.loadTail;
+          setSyntaxMap(fileSyntax.map);
+        } else {
+          requestAnimationFrame(processChunk);
+        }
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [file, highlightLine]);
+  }, [file, highlightLine, highlightSegment, embedsLanguages, queryClient, fileContentPath, baseRef]);
+
+  useEffect(() => {
+    const loadTail = tailLoaderRef.current;
+    if (!loadTail || !expansions.has('bottom')) {
+      return;
+    }
+    tailLoaderRef.current = null;
+    loadTail().then(tail => setSyntaxMap(prev => prev && new Map([...prev, ...tail])));
+  }, [expansions, syntaxMap]);
 
   const gaps = useMemo(() => {
     if (isNewFile) {
@@ -594,7 +634,7 @@ export function FileBlock(props: FileBlockProps) {
                   ...(bottomExpansion?.linesFromTop ?? []),
                   ...(bottomExpansion?.linesFromBottom ?? []),
                 ];
-                const bottomSyntaxMap = buildExpansionSyntaxMap(bottomLines, highlightLine);
+                const bottomSyntaxMap = buildExpansionSyntaxMap(bottomLines, highlightLine, syntaxMap);
                 const bottomCommentProps = {
                   isLineSelected, onLineMouseDown: handleLineMouseDown, onLineMouseEnter: handleLineMouseEnter,
                   onCommentClick: handleCommentClick, threads: fileThreads, pendingSelection: filePendingSelection,
