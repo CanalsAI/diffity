@@ -7,7 +7,7 @@ import type { GrammarState } from 'shiki/types';
 import type { SyntaxToken } from '../../lib/syntax-token';
 import { useHighlighter } from '../../hooks/use-highlighter';
 import type { CommentSide, LineSelection } from '../comments/types';
-import { type ViewMode, getFilePath, buildChangeGroupPatch, extractLinesFromDiff, extractLinesFromExpandedLines } from '../../lib/diff-utils';
+import { type ViewMode, getFilePath, getTotalLineCount, buildChangeGroupPatch, extractLinesFromDiff, extractLinesFromExpandedLines } from '../../lib/diff-utils';
 import { revertHunk as apiRevertHunk } from '../../lib/api';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { computeGaps, createContextLines, getExpandRange, type ExpandableGap } from '../../lib/context-expansion';
@@ -36,15 +36,6 @@ import { ExpandRow } from './expand-row';
 import { scrollToElement } from '../../lib/dom-utils';
 
 export const LARGE_DIFF_LINE_THRESHOLD = 200;
-
-
-function getTotalLineCount(file: DiffFile): number {
-  let count = 0;
-  for (const hunk of file.hunks) {
-    count += hunk.lines.length;
-  }
-  return count;
-}
 
 interface FileBlockProps {
   file: DiffFile;

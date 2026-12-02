@@ -80,7 +80,7 @@ const GENERATED_PATTERNS = [
 
 const AUTO_COLLAPSE_LINE_THRESHOLD = 1000;
 
-function getTotalLineCount(file: DiffFile): number {
+export function getTotalLineCount(file: DiffFile): number {
   let count = 0;
   for (const hunk of file.hunks) {
     count += hunk.lines.length;

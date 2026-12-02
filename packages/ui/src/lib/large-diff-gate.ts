@@ -22,12 +22,12 @@ export async function getLargeDiffSummary(ref: string): Promise<DiffSummary | nu
 
 export async function refreshDiffWithGate(
   ref: string,
-  refresh: () => void,
+  refresh: () => void | Promise<void>,
   showGate: () => void,
 ): Promise<void> {
   if (await getLargeDiffSummary(ref)) {
     showGate();
   } else {
-    refresh();
+    await refresh();
   }
 }

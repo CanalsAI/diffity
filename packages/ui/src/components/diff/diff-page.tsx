@@ -3,6 +3,7 @@ import { useLoaderData, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDiff } from '../../hooks/use-diff';
 import { useInfo } from '../../hooks/use-info';
+import { diffOptions } from '../../queries/diff';
 import { useTheme } from '../../hooks/use-theme';
 import { useAutoCollapse } from '../../hooks/use-auto-collapse';
 import { useKeyboard } from '../../hooks/use-keyboard';
@@ -51,7 +52,7 @@ export function DiffPage() {
   const [showHelp, setShowHelp] = useState(false);
   const { theme, toggleTheme } = useTheme();
   const { autoCollapse, toggleAutoCollapse } = useAutoCollapse();
-  const { data: rawDiff, error } = useDiff(hideWhitespace, refParam);
+  const { data: rawDiff, error, isFetching: fetchingDiff } = useDiff(hideWhitespace, refParam);
   const diff = useMemo(() => {
     if (!rawDiff) {
       return rawDiff;
@@ -59,6 +60,10 @@ export function DiffPage() {
     return { ...rawDiff, files: sortFilesByTree(rawDiff.files) };
   }, [rawDiff]);
   const { data: info } = useInfo(refParam);
+  const [refreshingDiff, setRefreshingDiff] = useState(false);
+  const [pendingWhitespace, setPendingWhitespace] = useState<boolean | null>(null);
+  const changingDiff = refreshingDiff || pendingWhitespace !== null;
+  const positionKey = info && !changingDiff ? `diffity-position:${JSON.stringify([info.root, info.branch, refParam])}` : undefined;
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [reviewedFiles, setReviewedFiles] = useState<Set<string>>(new Set());
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
@@ -74,6 +79,10 @@ export function DiffPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [searchIndex, setSearchIndex] = useState(-1);
+
+  useEffect(() => {
+    if (pendingWhitespace === hideWhitespace && !fetchingDiff) setPendingWhitespace(null);
+  }, [pendingWhitespace, hideWhitespace, fetchingDiff]);
 
   useEffect(() => {
     const id = setTimeout(() => setDebouncedSearchQuery(searchQuery), 150);
@@ -457,7 +466,8 @@ export function DiffPage() {
         setShowHelp(false);
         return;
       }
-      if (shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
+      if (window.parent !== window && shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
+        diffViewRef.current?.savePendingPosition();
         requestHostClose();
       }
     },
@@ -465,16 +475,42 @@ export function DiffPage() {
 
   const queryClient = useQueryClient();
 
+  const refreshRepoInfo = useCallback(() => {
+    return queryClient.invalidateQueries({ queryKey: ['repo-info', refParam], exact: true }, { throwOnError: true });
+  }, [queryClient, refParam]);
+
+  const handleWhitespaceChange = useCallback(async (hide: boolean) => {
+    if (changingDiff || hide === hideWhitespace) return;
+    setPendingWhitespace(hide);
+    try {
+      await refreshRepoInfo();
+      await queryClient.invalidateQueries({
+        queryKey: diffOptions(hide, refParam).queryKey,
+        exact: true,
+        refetchType: 'none',
+      });
+      setHideWhitespace(hide);
+    } catch {
+      setPendingWhitespace(null);
+      toast.error('Failed to refresh diff');
+    }
+  }, [changingDiff, hideWhitespace, queryClient, refParam, refreshRepoInfo]);
+
   const handleRevert = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['diff'] });
     queryClient.invalidateQueries({ queryKey: ['viewed'] });
   }, [queryClient]);
 
   const handleRefreshDiff = useCallback(async () => {
+    if (changingDiff) return;
+    setRefreshingDiff(true);
     try {
-      await refreshDiffWithGate(refParam, () => {
-        queryClient.invalidateQueries({ queryKey: ['diff'] });
-        queryClient.invalidateQueries({ queryKey: ['viewed'] });
+      await refreshDiffWithGate(refParam, async () => {
+        await refreshRepoInfo();
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['diff'] }, { throwOnError: true }),
+          queryClient.invalidateQueries({ queryKey: ['viewed'] }),
+        ]);
         resetStaleness();
       }, () => {
         const url = new URL(window.location.href);
@@ -482,17 +518,18 @@ export function DiffPage() {
         window.location.replace(`${url.pathname}${url.search}${url.hash}`);
       });
     } catch {
-      toast.error('Failed to check diff size');
+      toast.error('Failed to refresh diff');
+    } finally {
+      setRefreshingDiff(false);
     }
-  }, [queryClient, refParam, resetStaleness]);
+  }, [changingDiff, queryClient, refParam, refreshRepoInfo, resetStaleness]);
 
   const handleSidebarFileClick = useCallback((path: string) => {
     setActiveFile(path);
     diffViewRef.current?.scrollToFile(path);
   }, []);
 
-  const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
-    setActiveFile(filePath);
+  const expandFile = useCallback((filePath: string) => {
     setCollapsedFiles((prev) => {
       if (!prev.has(filePath)) {
         return prev;
@@ -501,8 +538,13 @@ export function DiffPage() {
       next.delete(filePath);
       return next;
     });
-    diffViewRef.current?.scrollToThread(threadId, filePath);
   }, []);
+
+  const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
+    setActiveFile(filePath);
+    expandFile(filePath);
+    diffViewRef.current?.scrollToThread(threadId, filePath);
+  }, [expandFile]);
 
   const handleSidebarCommentedFileClick = useCallback((path: string) => {
     const threadId = firstOpenThreadByFile.get(path);
@@ -539,7 +581,7 @@ export function DiffPage() {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         hideWhitespace={hideWhitespace}
-        onHideWhitespaceChange={setHideWhitespace}
+        onHideWhitespaceChange={handleWhitespaceChange}
         theme={theme}
         onToggleTheme={toggleTheme}
         autoCollapse={autoCollapse}
@@ -591,6 +633,8 @@ export function DiffPage() {
             theme={theme}
             collapsedFiles={collapsedFiles}
             onToggleCollapse={handleToggleCollapse}
+            positionKey={positionKey}
+            onRestoreFile={expandFile}
             reviewedFiles={reviewedFiles}
             onReviewedChange={handleReviewedChange}
             onActiveFileChange={handleActiveFileFromScroll}
