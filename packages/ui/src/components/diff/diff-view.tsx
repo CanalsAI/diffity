@@ -215,7 +215,8 @@ export function DiffView(props: DiffViewProps) {
     const stop = scrollToFile(path, () => {
       finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
     });
-    if (!stop) restoringPosition.current = false;
+    if (stop) onActiveFileChange?.(path);
+    else restoringPosition.current = false;
     return () => {
       stop?.();
       cancelAnimationFrame(finishFrame);
