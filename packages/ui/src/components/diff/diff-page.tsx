@@ -529,7 +529,8 @@ export function DiffPage() {
     diffViewRef.current?.scrollToFile(path);
   }, []);
 
-  const expandFile = useCallback((filePath: string) => {
+  const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
+    setActiveFile(filePath);
     setCollapsedFiles((prev) => {
       if (!prev.has(filePath)) {
         return prev;
@@ -538,13 +539,8 @@ export function DiffPage() {
       next.delete(filePath);
       return next;
     });
-  }, []);
-
-  const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
-    setActiveFile(filePath);
-    expandFile(filePath);
     diffViewRef.current?.scrollToThread(threadId, filePath);
-  }, [expandFile]);
+  }, []);
 
   const handleSidebarCommentedFileClick = useCallback((path: string) => {
     const threadId = firstOpenThreadByFile.get(path);
@@ -634,7 +630,6 @@ export function DiffPage() {
             collapsedFiles={collapsedFiles}
             onToggleCollapse={handleToggleCollapse}
             positionKey={positionKey}
-            onRestoreFile={expandFile}
             reviewedFiles={reviewedFiles}
             onReviewedChange={handleReviewedChange}
             onActiveFileChange={handleActiveFileFromScroll}

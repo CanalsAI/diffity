@@ -1,34 +1,4 @@
-import type { DiffFile, DiffLine } from '@diffity/parser';
-import { getLineKey } from './diff-search';
-
-export type ReviewPosition = { path: string; line: number | null };
-
-const fingerprint = (line: DiffLine): number => {
-  const text = `${line.type}:${line.content}`;
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  return hash >>> 0;
-};
-
-export function captureLine(file: DiffFile, key: string): number | null {
-  for (const hunk of file.hunks) {
-    const line = hunk.lines.find((line) => getLineKey(line) === key);
-    if (line) return fingerprint(line);
-  }
-  return null;
-}
-
-export function findSavedLine(file: DiffFile, anchor: number): string | null {
-  let match: string | null = null;
-  for (const hunk of file.hunks) {
-    for (const line of hunk.lines) {
-      if (fingerprint(line) !== anchor) continue;
-      if (match) return null;
-      match = getLineKey(line);
-    }
-  }
-  return match;
-}
+type ReviewPosition = { path: string };
 
 let optedIn = false;
 
@@ -45,7 +15,7 @@ function parsePosition(value: string | null): ReviewPosition | null {
   try {
     const saved = JSON.parse(value);
     if (typeof saved?.path !== 'string') return null;
-    return { path: saved.path, line: Number.isInteger(saved.line) ? saved.line : null };
+    return { path: saved.path };
   } catch {
     return null;
   }
