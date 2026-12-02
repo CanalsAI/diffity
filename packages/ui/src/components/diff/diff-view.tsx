@@ -116,61 +116,62 @@ export function DiffView(props: DiffViewProps) {
   const [highlightedFile, setHighlightedFile] = useState<string | null>(null);
 
   const [pendingThreadScroll, setPendingThreadScroll] = useState<string | null>(null);
+  const stopSettlingScroll = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => stopSettlingScroll.current?.(), []);
 
   const settleScrollToElement = useCallback((selector: string, align: ScrollLogicalPosition, onFound?: (el: Element) => void) => {
-    let disposed = false;
+    stopSettlingScroll.current?.();
     const scrollEl = scrollElementRef.current;
+    const input = new AbortController();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    let observer: MutationObserver | undefined;
+    let frame = 0;
+    const stop = () => {
+      input.abort();
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+      for (const timer of timers) clearTimeout(timer);
+      if (stopSettlingScroll.current === stop) stopSettlingScroll.current = null;
+    };
+    stopSettlingScroll.current = stop;
+    for (const event of ['wheel', 'pointerdown', 'keydown']) {
+      window.addEventListener(event, stop, { capture: true, passive: true, signal: input.signal });
+    }
 
     const doScroll = () => {
+      if (frame) return true;
       const element = document.querySelector(selector);
       if (!element) {
         return false;
       }
-      requestAnimationFrame(() => {
-        if (!disposed) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (element.isConnected) {
           element.scrollIntoView({ behavior: 'instant', block: align });
           onFound?.(element);
         }
+        if (timers.length === 0) stop();
       });
       return true;
     };
 
-    if (doScroll()) {
-      return () => { disposed = true; };
-    }
+    if (doScroll()) return stop;
 
-    let observer: MutationObserver | null = null;
     if (scrollEl) {
       observer = new MutationObserver(() => {
-        if (doScroll()) {
-          observer?.disconnect();
-        }
+        if (doScroll()) observer?.disconnect();
       });
+      observer.observe(scrollEl, { childList: true, subtree: true });
     }
 
-    observer?.observe(scrollEl!, { childList: true, subtree: true });
-
-    const retryTimers = [50, 150, 300, 500].map((delay) =>
-      setTimeout(() => {
-        if (!disposed && doScroll()) {
-          observer?.disconnect();
-        }
-      }, delay)
-    );
-
-    const timeout = setTimeout(() => {
-      disposed = true;
-      observer?.disconnect();
-    }, 2000);
-
-    return () => {
-      disposed = true;
-      observer?.disconnect();
-      clearTimeout(timeout);
-      for (const timer of retryTimers) {
-        clearTimeout(timer);
-      }
-    };
+    for (const delay of [50, 150, 300, 500]) {
+      timers.push(setTimeout(() => {
+        if (doScroll()) observer?.disconnect();
+      }, delay));
+    }
+    timers.push(setTimeout(stop, 2000));
+    return stop;
   }, []);
 
   const restorePosition = useEffectEvent((saved: ReviewPosition) => {
@@ -293,6 +294,7 @@ export function DiffView(props: DiffViewProps) {
       }
     },
     scrollToThread: (threadId: string, filePath: string) => {
+      stopSettlingScroll.current?.();
       const element = document.querySelector(`[data-thread-id="${threadId}"]`);
       if (element) {
         requestAnimationFrame(() => {
