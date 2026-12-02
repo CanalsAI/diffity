@@ -115,7 +115,6 @@ export function DiffView(props: DiffViewProps) {
   const pendingPositionKey = useRef<string | undefined>(undefined);
   const [highlightedFile, setHighlightedFile] = useState<string | null>(null);
 
-  const [pendingThreadScroll, setPendingThreadScroll] = useState<string | null>(null);
   const stopSettlingScroll = useRef<(() => void) | null>(null);
 
   useEffect(() => () => stopSettlingScroll.current?.(), []);
@@ -294,22 +293,17 @@ export function DiffView(props: DiffViewProps) {
       }
     },
     scrollToThread: (threadId: string, filePath: string) => {
-      stopSettlingScroll.current?.();
-      const element = document.querySelector(`[data-thread-id="${threadId}"]`);
-      if (element) {
-        requestAnimationFrame(() => {
-          element.scrollIntoView({ behavior: 'instant', block: 'center' });
-          flashThreadElement(element);
-        });
-        return;
-      }
-
-      const index = diff.files.findIndex((f) => getFilePath(f) === filePath);
-      if (index >= 0) {
+      const selector = `[data-thread-id="${CSS.escape(threadId)}"]`;
+      if (!scrollElementRef.current?.querySelector(selector)) {
+        const index = diff.files.findIndex((f) => getFilePath(f) === filePath);
+        if (index < 0) return;
         scrollTargetRef.current = filePath;
         virtualizer.scrollToIndex(index, { align: 'start' });
-        setPendingThreadScroll(threadId);
       }
+      const stop = settleScrollToElement(selector, 'center', element => {
+        stop();
+        flashThreadElement(element);
+      });
     },
     scrollToLine: (fileIndex: number, lineKey: string) => {
       if (fileIndex < 0 || fileIndex >= diff.files.length) {
@@ -324,23 +318,6 @@ export function DiffView(props: DiffViewProps) {
       );
     },
   }), [capturePosition, diff.files, virtualizer, settleScrollToElement, positionKey, saveScrollPosition]);
-
-  useEffect(() => {
-    if (!pendingThreadScroll) {
-      return;
-    }
-
-    const threadId = pendingThreadScroll;
-
-    return settleScrollToElement(
-      `[data-thread-id="${threadId}"]`,
-      'center',
-      (element) => {
-        setPendingThreadScroll(null);
-        flashThreadElement(element);
-      },
-    );
-  }, [pendingThreadScroll, settleScrollToElement]);
 
   const getTopVisibleFile = useCallback((): string | null => {
     const visibleItems = virtualizer.getVirtualItems();
