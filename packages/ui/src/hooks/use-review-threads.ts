@@ -12,6 +12,6 @@ export function reviewThreadsOptions(sessionId: string | null | undefined) {
   });
 }
 
-export function useReviewThreads(sessionId: string | null | undefined) {
-  return useQuery(reviewThreadsOptions(sessionId));
+export function useReviewThreads(sessionId: string | null | undefined, enabled = true) {
+  return useQuery({ ...reviewThreadsOptions(sessionId), enabled, refetchInterval: enabled ? pollInterval : false });
 }

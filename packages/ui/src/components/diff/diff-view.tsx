@@ -21,6 +21,8 @@ export interface DiffViewHandle {
   scrollToThread: (threadId: string, filePath: string) => void;
   scrollToLine: (fileIndex: number, lineKey: string) => void;
   savePendingPosition: () => void;
+  capturePosition: () => ReviewPosition | null;
+  freezeScroll: () => void;
 }
 
 const VIRTUALIZER_OVERSCAN = 3;
@@ -253,7 +255,31 @@ export function DiffView(props: DiffViewProps) {
     savePosition(positionKey, { path: getFilePath(file), line });
   }, [positionKey, diff.files, virtualizer]);
 
+  const capturePosition = useCallback((): ReviewPosition | null => {
+    const main = scrollElementRef.current;
+    if (!main) return null;
+    const { top, height } = main.getBoundingClientRect();
+    const center = top + height / 2;
+    const containsCenter = (element: Element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top <= center && center < rect.bottom;
+    };
+    const block = Array.from(main.querySelectorAll('[data-index]')).find(containsCenter);
+    if (!block) return null;
+    const file = diff.files[Number(block.getAttribute('data-index'))];
+    if (!file) return null;
+    const row = getTotalLineCount(file) < LARGE_DIFF_LINE_THRESHOLD
+      ? Array.from(block.querySelectorAll('tr')).find(containsCenter) : null;
+    const key = row?.querySelector('[data-line-key]')?.getAttribute('data-line-key');
+    return { path: getFilePath(file), line: key ? captureLine(file, key) : null };
+  }, [diff.files]);
+
   useImperativeHandle(handle, () => ({
+    capturePosition,
+    freezeScroll: () => {
+      const main = scrollElementRef.current;
+      if (main) main.scrollTo({ top: main.scrollTop, left: main.scrollLeft, behavior: 'instant' });
+    },
     savePendingPosition: () => {
       if (positionKey && pendingPositionKey.current === positionKey) saveScrollPosition();
     },
@@ -295,7 +321,7 @@ export function DiffView(props: DiffViewProps) {
         'center',
       );
     },
-  }), [diff.files, virtualizer, settleScrollToElement, positionKey, saveScrollPosition]);
+  }), [capturePosition, diff.files, virtualizer, settleScrollToElement, positionKey, saveScrollPosition]);
 
   useEffect(() => {
     if (!pendingThreadScroll) {
