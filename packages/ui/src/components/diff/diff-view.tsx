@@ -17,7 +17,7 @@ function flashThreadElement(element: Element) {
 }
 
 export interface DiffViewHandle {
-  scrollToFile: (path: string) => void;
+  scrollToFile: (path: string, options?: { highlight?: boolean }) => void;
   scrollToThread: (threadId: string, filePath: string) => void;
   scrollToLine: (fileIndex: number, lineKey: string) => void;
   savePendingPosition: () => void;
@@ -198,11 +198,11 @@ export function DiffView(props: DiffViewProps) {
     return getFilePath(diff.files[visibleItems[0].index]);
   }, [virtualizer, diff.files]);
 
-  const scrollToFile = useCallback((path: string, onStop?: () => void) => {
+  const scrollToFile = useCallback((path: string, { highlight, onStop }: { highlight?: boolean; onStop?: () => void } = {}) => {
     const index = diff.files.findIndex(file => getFilePath(file) === path);
     if (index < 0) return;
     scrollTargetRef.current = path;
-    setHighlightedFile(path);
+    if (highlight) setHighlightedFile(path);
     virtualizer.scrollToIndex(index, { align: 'start' });
     return settleScrollToElement(`#file-${CSS.escape(encodeURIComponent(path))}`, 'start', undefined, onStop);
   }, [diff.files, virtualizer, settleScrollToElement]);
@@ -210,8 +210,10 @@ export function DiffView(props: DiffViewProps) {
   const restorePosition = useEffectEvent((path: string) => {
     restoringPosition.current = true;
     let finishFrame = 0;
-    const stop = scrollToFile(path, () => {
-      finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
+    const stop = scrollToFile(path, {
+      onStop: () => {
+        finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
+      },
     });
     if (stop) onActiveFileChange?.(path);
     else restoringPosition.current = false;

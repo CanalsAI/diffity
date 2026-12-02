@@ -336,7 +336,7 @@ export function DiffPage() {
     const nextIdx = Math.max(0, Math.min(diff.files.length - 1, currentFileIdx.current + direction));
     currentFileIdx.current = nextIdx;
     const path = getFilePath(diff.files[nextIdx]);
-    diffViewRef.current?.scrollToFile(path);
+    diffViewRef.current?.scrollToFile(path, { highlight: true });
   }, [diff]);
 
   const navigateHunk = useCallback((direction: number) => {
@@ -526,7 +526,7 @@ export function DiffPage() {
 
   const handleSidebarFileClick = useCallback((path: string) => {
     setActiveFile(path);
-    diffViewRef.current?.scrollToFile(path);
+    diffViewRef.current?.scrollToFile(path, { highlight: true });
   }, []);
 
   const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
