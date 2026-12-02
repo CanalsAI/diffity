@@ -119,7 +119,12 @@ export function DiffView(props: DiffViewProps) {
 
   useEffect(() => () => stopSettlingScroll.current?.(), []);
 
-  const settleScrollToElement = useCallback((selector: string, align: ScrollLogicalPosition, onFound?: (el: Element) => void) => {
+  const settleScrollToElement = useCallback((
+    selector: string,
+    align: ScrollLogicalPosition,
+    onFound?: (el: Element) => void,
+    onStop?: () => void,
+  ) => {
     stopSettlingScroll.current?.();
     const scrollEl = scrollElementRef.current;
     const input = new AbortController();
@@ -127,11 +132,13 @@ export function DiffView(props: DiffViewProps) {
     let observer: MutationObserver | undefined;
     let frame = 0;
     const stop = () => {
+      if (input.signal.aborted) return;
       input.abort();
       observer?.disconnect();
       cancelAnimationFrame(frame);
       for (const timer of timers) clearTimeout(timer);
       if (stopSettlingScroll.current === stop) stopSettlingScroll.current = null;
+      onStop?.();
     };
     stopSettlingScroll.current = stop;
     for (const event of ['wheel', 'pointerdown', 'keydown']) {
@@ -184,18 +191,9 @@ export function DiffView(props: DiffViewProps) {
     const align = lineKey ? 'center' : 'start';
     restoringPosition.current = true;
     let cancelScroll: (() => void) | undefined;
-    let retryInput: AbortController | undefined;
     let finishFrame = 0;
     const finishRestore = () => {
-      restoringPosition.current = true;
-      cancelAnimationFrame(finishFrame);
       finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
-    };
-    const stopRetrying = () => {
-      retryInput?.abort();
-      cancelScroll?.();
-      cancelAnimationFrame(finishFrame);
-      restoringPosition.current = false;
     };
     const frame = requestAnimationFrame(() => {
       if (lineKey) onRestoreFile(saved.path);
@@ -206,17 +204,13 @@ export function DiffView(props: DiffViewProps) {
         return;
       }
       virtualizer.scrollToIndex(index, { align: 'start' });
-      cancelScroll = settleScrollToElement(selector, align, finishRestore);
-      retryInput = new AbortController();
-      for (const event of ['wheel', 'pointerdown', 'keydown']) {
-        window.addEventListener(event, stopRetrying, { capture: true, passive: true, signal: retryInput.signal });
-      }
+      cancelScroll = settleScrollToElement(selector, align, undefined, finishRestore);
     });
-    const timeout = setTimeout(stopRetrying, 2100);
     return () => {
       cancelAnimationFrame(frame);
-      clearTimeout(timeout);
-      stopRetrying();
+      cancelScroll?.();
+      cancelAnimationFrame(finishFrame);
+      restoringPosition.current = false;
     };
   });
 
