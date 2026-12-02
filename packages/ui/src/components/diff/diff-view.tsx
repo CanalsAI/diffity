@@ -1,7 +1,7 @@
 import { useRef, useState, useCallback, useImperativeHandle, useEffect, useEffectEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParsedDiff } from '@diffity/parser';
-import { FileBlock } from './file-block';
+import { FileBlock, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
 import { useSearchHighlight } from '../../hooks/use-search-highlight';
 import { type ViewMode, getFilePath } from '../../lib/diff-utils';
 import { readPosition, savePosition } from '../../lib/review-position';
