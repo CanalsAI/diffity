@@ -63,7 +63,7 @@ export function DiffPage() {
   const [refreshingDiff, setRefreshingDiff] = useState(false);
   const [pendingWhitespace, setPendingWhitespace] = useState<boolean | null>(null);
   const changingDiff = refreshingDiff || pendingWhitespace !== null;
-  const positionKey = info && !changingDiff ? `diffity-position:${JSON.stringify([info.root, info.branch, refParam])}` : undefined;
+  const positionKey = info && !changingDiff ? `diffity-position:${JSON.stringify([info.hostname, info.root, info.branch, refParam])}` : undefined;
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [reviewedFiles, setReviewedFiles] = useState<Set<string>>(new Set());
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());

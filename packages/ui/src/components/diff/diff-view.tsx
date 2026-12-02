@@ -117,16 +117,13 @@ export function DiffView(props: DiffViewProps) {
 
   const settleScrollToElement = useCallback((selector: string, align: ScrollLogicalPosition, onFound?: (el: Element) => void) => {
     let disposed = false;
-    let scheduled = false;
     const scrollEl = scrollElementRef.current;
 
     const doScroll = () => {
-      if (scheduled) return true;
       const element = document.querySelector(selector);
       if (!element) {
         return false;
       }
-      scheduled = true;
       requestAnimationFrame(() => {
         if (!disposed) {
           element.scrollIntoView({ behavior: 'instant', block: align });
@@ -185,9 +182,18 @@ export function DiffView(props: DiffViewProps) {
     const align = lineKey ? 'center' : 'start';
     restoringPosition.current = true;
     let cancelScroll: (() => void) | undefined;
+    let retryInput: AbortController | undefined;
     let finishFrame = 0;
     const finishRestore = () => {
+      restoringPosition.current = true;
+      cancelAnimationFrame(finishFrame);
       finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
+    };
+    const stopRetrying = () => {
+      retryInput?.abort();
+      cancelScroll?.();
+      cancelAnimationFrame(finishFrame);
+      restoringPosition.current = false;
     };
     const frame = requestAnimationFrame(() => {
       if (lineKey) onRestoreFile(saved.path);
@@ -199,14 +205,16 @@ export function DiffView(props: DiffViewProps) {
       }
       virtualizer.scrollToIndex(index, { align: 'start' });
       cancelScroll = settleScrollToElement(selector, align, finishRestore);
+      retryInput = new AbortController();
+      for (const event of ['wheel', 'pointerdown', 'keydown']) {
+        window.addEventListener(event, stopRetrying, { capture: true, passive: true, signal: retryInput.signal });
+      }
     });
-    const timeout = setTimeout(() => { restoringPosition.current = false; }, 2100);
+    const timeout = setTimeout(stopRetrying, 2100);
     return () => {
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(finishFrame);
-      cancelScroll?.();
       clearTimeout(timeout);
-      restoringPosition.current = false;
+      stopRetrying();
     };
   });
 
