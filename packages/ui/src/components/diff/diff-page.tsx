@@ -29,7 +29,7 @@ import { getHunkHeaders, scrollToElement } from '../../lib/dom-utils';
 import { findMatches, focusSearchInput } from '../../lib/diff-search';
 import { requestHostClose, shouldRequestHostClose } from '../../lib/embedding';
 import { saveViewMode } from '../../lib/view-mode';
-import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
+import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchViewedFiles, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
 import { savePosition } from '../../lib/review-position';
 import type { ParsedDiff } from '@diffity/parser';
 import type { LineSelection } from '../comments/types';
@@ -113,7 +113,7 @@ export function DiffPage() {
       .catch(() => {});
   }, [info?.github]);
 
-  const { data: serverViewed } = useViewedFiles(refParam);
+  const { data: serverViewed, dataUpdatedAt: viewedUpdatedAt } = useViewedFiles(refParam);
   const { data: serverThreads, isFetched: threadsFetched } = useReviewThreads(reviewsEnabled ? sessionId : null, !hidden);
   const threads = reviewsEnabled && serverThreads ? serverThreads : [];
   const commentActions = useCommentActions(sessionId, reviewsEnabled);
@@ -190,7 +190,7 @@ export function DiffPage() {
         return next;
       });
     }
-  }, [serverViewed]);
+  }, [serverViewed, viewedUpdatedAt]);
 
   useEffect(() => {
     // Surface commented files once, when threads first load. After that the
@@ -525,11 +525,14 @@ export function DiffPage() {
       if (nextInfo.branch !== info.branch || nextInfo.root !== info.root || nextInfo.hostname !== info.hostname) return false;
       const isLarge = summary.fileCount > summary.threshold;
       if (isLarge && !allowLargeDiff) return false;
-      const nextDiff = summary.diff ?? await fetchDiff(hideWhitespace, refParam);
+      const [nextDiff, viewed] = await Promise.all([
+        summary.diff ?? fetchDiff(hideWhitespace, refParam),
+        summary.viewed ?? fetchViewedFiles(refParam).catch(() => undefined),
+      ]);
       queryClient.setQueryData(['repo-info', refParam], nextInfo);
       const patch = queryClient.setQueryData<ParsedDiff>(diffOptions(hideWhitespace, refParam).queryKey, nextDiff);
       if (!patch) return false;
-      if (summary.viewed) queryClient.setQueryData(viewedOptions(refParam).queryKey, summary.viewed);
+      if (viewed) queryClient.setQueryData(viewedOptions(refParam).queryKey, viewed);
       resetStaleness();
       if (patch === rawDiff || patch.files.length === 0) return true;
       const path = saved?.key === positionKey && patch.files.some(file => getFilePath(file) === saved.path) ? saved.path : null;
