@@ -35,6 +35,8 @@ import type { ParsedDiff } from '@diffity/parser';
 import type { LineSelection } from '../comments/types';
 import { isThreadResolved } from '../comments/types';
 
+const RESUME_POSITION_TIMEOUT_MS = 1500;
+
 export function DiffPage() {
   const { ref: refParam, view: initialViewMode } = useLoaderData<{
     ref: string;
@@ -77,6 +79,7 @@ export function DiffPage() {
   const [pendingSelection, setPendingSelection] = useState<LineSelection | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const diffViewRef = useRef<DiffViewHandle>(null);
+  const hiddenReviewPosition = useRef<{ key: string; position: ReviewPosition | null } | null>(null);
   const currentFileIdx = useRef(0);
   const initializedAutoCollapseRef = useRef<boolean | null>(null);
 
@@ -96,7 +99,7 @@ export function DiffPage() {
   const reviewsEnabled = !!info?.capabilities?.reviews;
   const sessionId = info?.sessionId ?? null;
   const canRevert = !!info?.capabilities?.revert;
-  const hidden = useReviewHost(resumeReview, () => diffViewRef.current?.freezeScroll());
+  const hidden = useReviewHost(resumeReview, pauseReview);
   const { isStale, resetStaleness } = useDiffStaleness(refParam, !hidden && !!info?.capabilities?.staleness);
   const [githubDetails, setGithubDetails] = useState<GitHubDetails | null>(null);
 
@@ -500,21 +503,28 @@ export function DiffPage() {
           ? current?.path === position.path && current.line === position.line
             && (position.line === null || !!(file && findSavedLine(file, position.line)))
           : unchanged || patch.files.length === 0;
-        setPendingResume(null);
         finish(samePosition);
       });
     });
     return () => {
       cancelAnimationFrame(frame);
       cancelAnimationFrame(settledFrame);
+      pendingResume.finish(false);
     };
   }, [pendingResume, rawDiff]);
+
+  function pauseReview() {
+    diffViewRef.current?.freezeScroll();
+    const position = diffViewRef.current?.capturePosition() ?? null;
+    hiddenReviewPosition.current = positionKey ? { key: positionKey, position } : null;
+    if (positionKey && position) savePosition(positionKey, position);
+  }
 
   async function resumeReview() {
     if (resumingReview.current || changingDiff || hideWhitespace || !positionKey || !info || !rawDiff) return false;
     resumingReview.current = true;
-    const position = diffViewRef.current?.capturePosition() ?? null;
-    if (position) savePosition(positionKey, position);
+    const saved = hiddenReviewPosition.current;
+    const position = saved?.key === positionKey ? saved.position : null;
     setRefreshingDiff(true);
     try {
       const [summary, nextInfo] = await Promise.all([fetchDiffSummary(refParam, true), fetchRepoInfo(refParam)]);
@@ -525,8 +535,16 @@ export function DiffPage() {
       if (!patch) return false;
       if (summary.viewed) queryClient.setQueryData(viewedOptions(refParam).queryKey, summary.viewed);
       resetStaleness();
-      return await new Promise<boolean>(finish => setPendingResume({ patch, position, unchanged: patch === rawDiff, finish }));
+      return await new Promise<boolean>(resolve => {
+        const timeout = setTimeout(() => resolve(false), RESUME_POSITION_TIMEOUT_MS);
+        const finish = (ok: boolean) => {
+          clearTimeout(timeout);
+          resolve(ok);
+        };
+        setPendingResume({ patch, position, unchanged: patch === rawDiff, finish });
+      });
     } finally {
+      setPendingResume(null);
       setRefreshingDiff(false);
       resumingReview.current = false;
     }
