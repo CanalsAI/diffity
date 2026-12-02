@@ -29,8 +29,8 @@ import { getHunkHeaders, scrollToElement } from '../../lib/dom-utils';
 import { findMatches, focusSearchInput } from '../../lib/diff-search';
 import { requestHostClose, shouldRequestHostClose } from '../../lib/embedding';
 import { saveViewMode } from '../../lib/view-mode';
-import { fetchDiffSummary, fetchRepoInfo, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
-import { findSavedLine, savePosition, type ReviewPosition } from '../../lib/review-position';
+import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
+import { findSavedLine, savePosition } from '../../lib/review-position';
 import type { ParsedDiff } from '@diffity/parser';
 import type { LineSelection } from '../comments/types';
 import { isThreadResolved } from '../comments/types';
@@ -38,9 +38,10 @@ import { isThreadResolved } from '../comments/types';
 const RESUME_POSITION_TIMEOUT_MS = 1500;
 
 export function DiffPage() {
-  const { ref: refParam, view: initialViewMode } = useLoaderData<{
+  const { ref: refParam, view: initialViewMode, allowLargeDiff } = useLoaderData<{
     ref: string;
     view: 'split' | 'unified' | null;
+    allowLargeDiff: boolean;
   }>();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -79,7 +80,7 @@ export function DiffPage() {
   const [pendingSelection, setPendingSelection] = useState<LineSelection | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const diffViewRef = useRef<DiffViewHandle>(null);
-  const hiddenReviewPosition = useRef<{ key: string; position: ReviewPosition | null } | null>(null);
+  const hiddenReviewPosition = useRef<{ key: string; position: ReturnType<DiffViewHandle['capturePosition']> } | null>(null);
   const currentFileIdx = useRef(0);
   const initializedAutoCollapseRef = useRef<boolean | null>(null);
 
@@ -486,8 +487,9 @@ export function DiffPage() {
   const resumingReview = useRef(false);
   const [pendingResume, setPendingResume] = useState<{
     patch: ParsedDiff;
-    unchanged: boolean;
-    position: ReviewPosition | null;
+    previousPatch: ParsedDiff;
+    keepMounted: boolean;
+    position: ReturnType<DiffViewHandle['capturePosition']>;
     finish: (ok: boolean) => void;
   } | null>(null);
 
@@ -496,14 +498,20 @@ export function DiffPage() {
     let settledFrame = 0;
     const frame = requestAnimationFrame(() => {
       settledFrame = requestAnimationFrame(() => {
-        const { position, unchanged, patch, finish } = pendingResume;
+        const { position, previousPatch, keepMounted, patch, finish } = pendingResume;
+        if (patch === previousPatch || patch.files.length === 0) {
+          finish(true);
+          return;
+        }
         const current = diffViewRef.current?.capturePosition();
         const file = position && patch.files.find(file => getFilePath(file) === position.path);
-        const samePosition = position
-          ? current?.path === position.path && current.line === position.line
-            && (position.line === null || !!(file && findSavedLine(file, position.line)))
-          : unchanged || patch.files.length === 0;
-        finish(samePosition);
+        const sameFile = !!file && file === previousPatch.files.find(previous => getFilePath(previous) === position?.path);
+        const samePosition = !!position && current?.path === position.path && current.line === position.line
+          && (sameFile ? current.lineKey === position.lineKey : position.line === null || !!(file && findSavedLine(file, position.line)));
+        if (!samePosition && keepMounted && file && position) {
+          diffViewRef.current?.scrollToFile(position.path);
+        }
+        finish(samePosition || keepMounted);
       });
     });
     return () => {
@@ -517,21 +525,23 @@ export function DiffPage() {
     diffViewRef.current?.freezeScroll();
     const position = diffViewRef.current?.capturePosition() ?? null;
     hiddenReviewPosition.current = positionKey ? { key: positionKey, position } : null;
-    if (positionKey && position) savePosition(positionKey, position);
+    if (positionKey && position) savePosition(positionKey, { path: position.path, line: position.line });
   }
 
   async function resumeReview() {
-    if (resumingReview.current || changingDiff || hideWhitespace || !positionKey || !info || !rawDiff) return false;
+    if (resumingReview.current || changingDiff || !positionKey || !info || !rawDiff) return false;
     resumingReview.current = true;
     const saved = hiddenReviewPosition.current;
     const position = saved?.key === positionKey ? saved.position : null;
     setRefreshingDiff(true);
     try {
-      const [summary, nextInfo] = await Promise.all([fetchDiffSummary(refParam, true), fetchRepoInfo(refParam)]);
-      if (!summary.diff || summary.fileCount > summary.threshold || nextInfo.branch !== info.branch
-        || nextInfo.root !== info.root || nextInfo.hostname !== info.hostname) return false;
+      const [summary, nextInfo] = await Promise.all([fetchDiffSummary(refParam, !hideWhitespace), fetchRepoInfo(refParam)]);
+      if (nextInfo.branch !== info.branch || nextInfo.root !== info.root || nextInfo.hostname !== info.hostname) return false;
+      const isLarge = summary.fileCount > summary.threshold;
+      if (isLarge && !allowLargeDiff) return false;
+      const nextDiff = summary.diff ?? await fetchDiff(hideWhitespace, refParam);
       queryClient.setQueryData(['repo-info', refParam], nextInfo);
-      const patch = queryClient.setQueryData<ParsedDiff>(diffOptions(false, refParam).queryKey, summary.diff);
+      const patch = queryClient.setQueryData<ParsedDiff>(diffOptions(hideWhitespace, refParam).queryKey, nextDiff);
       if (!patch) return false;
       if (summary.viewed) queryClient.setQueryData(viewedOptions(refParam).queryKey, summary.viewed);
       resetStaleness();
@@ -541,7 +551,7 @@ export function DiffPage() {
           clearTimeout(timeout);
           resolve(ok);
         };
-        setPendingResume({ patch, position, unchanged: patch === rawDiff, finish });
+        setPendingResume({ patch, position, previousPatch: rawDiff, keepMounted: hideWhitespace || isLarge, finish });
       });
     } finally {
       setPendingResume(null);

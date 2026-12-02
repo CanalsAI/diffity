@@ -21,7 +21,7 @@ export interface DiffViewHandle {
   scrollToThread: (threadId: string, filePath: string) => void;
   scrollToLine: (fileIndex: number, lineKey: string) => void;
   savePendingPosition: () => void;
-  capturePosition: () => ReviewPosition | null;
+  capturePosition: () => (ReviewPosition & { lineKey: string | null }) | null;
   freezeScroll: () => void;
 }
 
@@ -255,7 +255,7 @@ export function DiffView(props: DiffViewProps) {
     savePosition(positionKey, { path: getFilePath(file), line });
   }, [positionKey, diff.files, virtualizer]);
 
-  const capturePosition = useCallback((): ReviewPosition | null => {
+  const capturePosition = useCallback(() => {
     const main = scrollElementRef.current;
     if (!main) return null;
     const { top, height } = main.getBoundingClientRect();
@@ -271,7 +271,7 @@ export function DiffView(props: DiffViewProps) {
     const row = getTotalLineCount(file) < LARGE_DIFF_LINE_THRESHOLD
       ? Array.from(block.querySelectorAll('tr')).find(containsCenter) : null;
     const key = row?.querySelector('[data-line-key]')?.getAttribute('data-line-key');
-    return { path: getFilePath(file), line: key ? captureLine(file, key) : null };
+    return { path: getFilePath(file), line: key ? captureLine(file, key) : null, lineKey: key ?? null };
   }, [diff.files]);
 
   useImperativeHandle(handle, () => ({

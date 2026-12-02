@@ -40,8 +40,9 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   // A bare link can redirect to a saved ref before any diff work is needed.
   if (!explicitRef && !hint) await selection;
 
-  const [, largeDiff] = await Promise.all([selection, loadDiff(ref, url.searchParams.get("load"), request.signal)]);
-  return { ref, view, largeDiff };
+  const allowLargeDiff = consumeLargeDiffLoad(url.searchParams.get("load"));
+  const [, largeDiff] = await Promise.all([selection, loadDiff(ref, allowLargeDiff, request.signal)]);
+  return { ref, view, largeDiff, allowLargeDiff };
 }
 
 function syncRefSelection(url: URL, ref: string, checkout: string) {
@@ -63,8 +64,8 @@ function syncRefSelection(url: URL, ref: string, checkout: string) {
   }
 }
 
-async function loadDiff(ref: string, loadToken: string | null, signal: AbortSignal) {
-  if (!consumeLargeDiffLoad(loadToken)) {
+async function loadDiff(ref: string, allowLargeDiff: boolean, signal: AbortSignal) {
+  if (!allowLargeDiff) {
     const diffKey = diffOptions(false, ref).queryKey;
     const viewedKey = viewedOptions(ref).queryKey;
     const summary = await fetchDiffSummary(ref, !queryClient.getQueryData(diffKey), signal);
