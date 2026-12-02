@@ -251,7 +251,7 @@ export function DiffView(props: DiffViewProps) {
 
   const capturePosition = useCallback(() => {
     const main = scrollElementRef.current;
-    if (!main) return null;
+    if (!main || restoringPosition.current) return null;
     const { top, height } = main.getBoundingClientRect();
     const center = top + height / 2;
     const containsCenter = (element: Element) => {
