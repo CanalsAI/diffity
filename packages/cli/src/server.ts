@@ -160,9 +160,16 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
     return diff;
   }
 
-  function readRefDiff(ref: string, extraArgs: string[] = []): ParsedDiff {
-    const baseRef = resolveBaseRef(ref);
-    return enrichWithLineCounts(parseDiff(resolveRef(ref, extraArgs)), baseRef);
+  function parseReviewDiff(patch: string, baseRef: string) {
+    const diff = enrichWithLineCounts(parseDiff(patch), baseRef);
+    const files = [...diff.files].sort((a, b) => {
+      const left = filePathForFile(a);
+      const right = filePathForFile(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+    const revision = createHash('sha256');
+    for (const file of files) revision.update(JSON.stringify(file));
+    return { ...diff, revision: revision.digest('hex') };
   }
 
   function getFullDiff(args: string[]): string {
@@ -374,7 +381,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
 
-          const diff = enrichWithLineCounts(parseDiff(patch), resolveBaseRef(ref));
+          const diff = parseReviewDiff(patch, resolveBaseRef(ref));
           sendJson(res, { ...summary, diff, viewed: tryReadViewedForDiff(ref, diff) });
           return;
         }
@@ -385,14 +392,15 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const extraArgs = whitespace === 'hide' ? ['-w'] : [];
 
           if (ref) {
-            sendJson(res, readRefDiff(ref, extraArgs));
+            const baseRef = resolveBaseRef(ref);
+            sendJson(res, parseReviewDiff(resolveRef(ref, extraArgs), baseRef));
             return;
           }
 
           const args = whitespace === 'hide' ? [...diffArgs, '-w'] : diffArgs;
           sendJson(
             res,
-            enrichWithLineCounts(parseDiff(getFullDiff(args)), 'HEAD'),
+            parseReviewDiff(getFullDiff(args), 'HEAD'),
           );
           return;
         }

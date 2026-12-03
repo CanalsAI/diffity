@@ -22,6 +22,10 @@ export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void
         freeze();
         setHidden(true);
       }
+      if (kind === 'position-flush') {
+        freeze();
+        send('position-flushed');
+      }
       if (kind === 'review-shown') setHidden(false);
       if (kind === 'review-resume' && typeof requestId === 'number') {
         void resume().then(
@@ -33,7 +37,7 @@ export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void
     const unavailable = () => send('review-unavailable');
     window.addEventListener('message', receive);
     window.addEventListener('pagehide', unavailable);
-    send('review-ready');
+    send('review-ready', { canFlushPosition: true });
     return () => {
       unavailable();
       disposed = true;
