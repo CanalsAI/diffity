@@ -1,4 +1,7 @@
-type ReviewPosition = { path: string };
+export type ReviewPosition = {
+  path: string;
+  exact?: { revision: string; offset: number; layout: string; largeDiffExpanded?: boolean };
+};
 
 let optedIn = false;
 
@@ -15,6 +18,12 @@ function parsePosition(value: string | null): ReviewPosition | null {
   try {
     const saved = JSON.parse(value);
     if (typeof saved?.path !== 'string') return null;
+    const { exact } = saved;
+    if (typeof exact?.revision === 'string' && typeof exact.layout === 'string' &&
+        Number.isFinite(exact.offset) && exact.offset >= 0) {
+      const { revision, offset, layout } = exact;
+      return { path: saved.path, exact: { revision, offset, layout, largeDiffExpanded: exact.largeDiffExpanded === true } };
+    }
     return { path: saved.path };
   } catch {
     return null;

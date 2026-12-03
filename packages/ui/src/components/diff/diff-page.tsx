@@ -29,9 +29,7 @@ import { getHunkHeaders, scrollToElement } from '../../lib/dom-utils';
 import { findMatches, focusSearchInput } from '../../lib/diff-search';
 import { requestHostClose, shouldRequestHostClose } from '../../lib/embedding';
 import { saveViewMode } from '../../lib/view-mode';
-import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchViewedFiles, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
-import { savePosition } from '../../lib/review-position';
-import type { ParsedDiff } from '@diffity/parser';
+import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchViewedFiles, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails, type ReviewDiff } from '../../lib/api';
 import type { LineSelection } from '../comments/types';
 import { isThreadResolved } from '../comments/types';
 
@@ -156,7 +154,7 @@ export function DiffPage() {
           if (prev.has(path)) {
             next.add(path);
           }
-        } else if (autoCollapse && autoCollapsible.has(path) && !filesWithComments.has(path)) {
+        } else if (autoCollapse && autoCollapsible.has(path) && !filesWithComments.has(path) && !manuallyToggledRef.current.has(path)) {
           next.add(path);
         }
       }
@@ -182,7 +180,7 @@ export function DiffPage() {
       setCollapsedFiles((prev) => {
         const next = new Set(prev);
         for (const path of newlyViewed) {
-          next.add(path);
+          if (!manuallyToggledRef.current.has(path)) next.add(path);
         }
         for (const path of unviewed) {
           next.delete(path);
@@ -217,6 +215,16 @@ export function DiffPage() {
       return next;
     });
   }, [serverThreads, threads, filesWithComments, serverViewed]);
+
+  const restoreOpenFile = useCallback((path: string) => {
+    manuallyToggledRef.current.add(path);
+    setCollapsedFiles((prev) => {
+      if (!prev.has(path)) return prev;
+      const next = new Set(prev);
+      next.delete(path);
+      return next;
+    });
+  }, []);
 
   const handleToggleCollapse = useCallback((path: string) => {
     const toggled = manuallyToggledRef.current;
@@ -486,7 +494,7 @@ export function DiffPage() {
   const queryClient = useQueryClient();
   const resumingReview = useRef(false);
   const [pendingResume, setPendingResume] = useState<{
-    patch: ParsedDiff;
+    patch: ReviewDiff;
     path: string | null;
     finish: (ok: boolean) => void;
   } | null>(null);
@@ -510,9 +518,8 @@ export function DiffPage() {
 
   function pauseReview() {
     diffViewRef.current?.freezeScroll();
-    const path = diffViewRef.current?.getBookmarkFile();
+    const path = diffViewRef.current?.saveCurrentPosition();
     hiddenFile.current = positionKey && path ? { key: positionKey, path } : null;
-    if (positionKey && path) savePosition(positionKey, { path });
   }
 
   async function resumeReview() {
@@ -530,11 +537,11 @@ export function DiffPage() {
         summary.viewed ?? fetchViewedFiles(refParam).catch(() => undefined),
       ]);
       queryClient.setQueryData(['repo-info', refParam], nextInfo);
-      const patch = queryClient.setQueryData<ParsedDiff>(diffOptions(hideWhitespace, refParam).queryKey, nextDiff);
+      const patch = queryClient.setQueryData(diffOptions(hideWhitespace, refParam).queryKey, nextDiff);
       if (!patch) return false;
       if (viewed) queryClient.setQueryData(viewedOptions(refParam).queryKey, viewed);
       resetStaleness();
-      if (patch === rawDiff || patch.files.length === 0) return true;
+      if (patch === rawDiff || (patch.revision && patch.revision === rawDiff.revision) || patch.files.length === 0) return true;
       const path = saved?.key === positionKey && patch.files.some(file => getFilePath(file) === saved.path) ? saved.path : null;
       return await new Promise<boolean>(resolve => {
         const timeout = setTimeout(() => resolve(false), RESUME_POSITION_TIMEOUT_MS);
@@ -705,6 +712,7 @@ export function DiffPage() {
             theme={theme}
             collapsedFiles={collapsedFiles}
             onToggleCollapse={handleToggleCollapse}
+            onRestoreOpenFile={restoreOpenFile}
             positionKey={positionKey}
             reviewedFiles={reviewedFiles}
             onReviewedChange={handleReviewedChange}

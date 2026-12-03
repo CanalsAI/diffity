@@ -451,6 +451,7 @@ export function FileBlock(props: FileBlockProps) {
     <div
       className={`border rounded-lg mx-4 my-3 overflow-clip ${highlighted ? 'animate-flash-highlight-border' : 'border-border'}`}
       id={`file-${encodeURIComponent(filePath)}`}
+      data-large-diff-expanded={largeDiffExpanded && !collapsed ? '' : undefined}
       ref={fileRef}
       onAnimationEnd={onHighlightEnd}
     >

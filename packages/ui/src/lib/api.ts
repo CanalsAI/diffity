@@ -78,7 +78,9 @@ export interface CommitsPage {
   hasMore: boolean;
 }
 
-export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<ParsedDiff> {
+export type ReviewDiff = ParsedDiff & { revision?: string };
+
+export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<ReviewDiff> {
   return apiFetch(buildUrl('/api/diff', {
     whitespace: hideWhitespace ? 'hide' : undefined,
     ref,
@@ -88,7 +90,7 @@ export function fetchDiff(hideWhitespace: boolean, ref?: string): Promise<Parsed
 export interface DiffSummary {
   fileCount: number;
   threshold: number;
-  diff?: ParsedDiff;
+  diff?: ReviewDiff;
   viewed?: ViewedFiles;
 }
 
