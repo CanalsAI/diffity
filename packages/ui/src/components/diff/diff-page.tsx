@@ -4,10 +4,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useDiff } from '../../hooks/use-diff';
 import { useInfo } from '../../hooks/use-info';
 import { diffOptions } from '../../queries/diff';
+import { viewedOptions } from '../../queries/viewed';
 import { useTheme } from '../../hooks/use-theme';
 import { useAutoCollapse } from '../../hooks/use-auto-collapse';
 import { useKeyboard } from '../../hooks/use-keyboard';
 import { useReviewThreads } from '../../hooks/use-review-threads';
+import { useReviewHost } from '../../hooks/use-review-host';
 import { useViewedFiles } from '../../hooks/use-viewed-files';
 import { useCommentActions } from '../../hooks/use-comment-actions';
 import { Toolbar } from '../layout/toolbar';
@@ -27,14 +29,19 @@ import { getHunkHeaders, scrollToElement } from '../../lib/dom-utils';
 import { findMatches, focusSearchInput } from '../../lib/diff-search';
 import { requestHostClose, shouldRequestHostClose } from '../../lib/embedding';
 import { saveViewMode } from '../../lib/view-mode';
-import { fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
+import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchViewedFiles, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails } from '../../lib/api';
+import { savePosition } from '../../lib/review-position';
+import type { ParsedDiff } from '@diffity/parser';
 import type { LineSelection } from '../comments/types';
 import { isThreadResolved } from '../comments/types';
 
+const RESUME_POSITION_TIMEOUT_MS = 1500;
+
 export function DiffPage() {
-  const { ref: refParam, view: initialViewMode } = useLoaderData<{
+  const { ref: refParam, view: initialViewMode, allowLargeDiff } = useLoaderData<{
     ref: string;
     view: 'split' | 'unified' | null;
+    allowLargeDiff: boolean;
   }>();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -73,6 +80,7 @@ export function DiffPage() {
   const [pendingSelection, setPendingSelection] = useState<LineSelection | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const diffViewRef = useRef<DiffViewHandle>(null);
+  const hiddenFile = useRef<{ key: string; path: string } | null>(null);
   const currentFileIdx = useRef(0);
   const initializedAutoCollapseRef = useRef<boolean | null>(null);
 
@@ -92,7 +100,8 @@ export function DiffPage() {
   const reviewsEnabled = !!info?.capabilities?.reviews;
   const sessionId = info?.sessionId ?? null;
   const canRevert = !!info?.capabilities?.revert;
-  const { isStale, resetStaleness } = useDiffStaleness(refParam, !!info?.capabilities?.staleness);
+  const hidden = useReviewHost(resumeReview, pauseReview);
+  const { isStale, resetStaleness } = useDiffStaleness(refParam, !hidden && !!info?.capabilities?.staleness);
   const [githubDetails, setGithubDetails] = useState<GitHubDetails | null>(null);
 
   useEffect(() => {
@@ -104,8 +113,8 @@ export function DiffPage() {
       .catch(() => {});
   }, [info?.github]);
 
-  const { data: serverViewed } = useViewedFiles(refParam);
-  const { data: serverThreads, isFetched: threadsFetched } = useReviewThreads(reviewsEnabled ? sessionId : null);
+  const { data: serverViewed, dataUpdatedAt: viewedUpdatedAt } = useViewedFiles(refParam);
+  const { data: serverThreads, isFetched: threadsFetched } = useReviewThreads(reviewsEnabled ? sessionId : null, !hidden);
   const threads = reviewsEnabled && serverThreads ? serverThreads : [];
   const commentActions = useCommentActions(sessionId, reviewsEnabled);
   const commentCountsByFile = useMemo(() => buildThreadCountsByFile(threads), [threads]);
@@ -181,7 +190,7 @@ export function DiffPage() {
         return next;
       });
     }
-  }, [serverViewed]);
+  }, [serverViewed, viewedUpdatedAt]);
 
   useEffect(() => {
     // Surface commented files once, when threads first load. After that the
@@ -467,6 +476,7 @@ export function DiffPage() {
         return;
       }
       if (window.parent !== window && shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
+        diffViewRef.current?.freezeScroll();
         diffViewRef.current?.savePendingPosition();
         requestHostClose();
       }
@@ -474,6 +484,72 @@ export function DiffPage() {
   });
 
   const queryClient = useQueryClient();
+  const resumingReview = useRef(false);
+  const [pendingResume, setPendingResume] = useState<{
+    patch: ParsedDiff;
+    path: string | null;
+    finish: (ok: boolean) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pendingResume || rawDiff !== pendingResume.patch) return;
+    const frame = requestAnimationFrame(() => {
+      if (pendingResume.path) {
+        setActiveFile(pendingResume.path);
+        diffViewRef.current?.scrollToFile(pendingResume.path);
+      } else {
+        mainRef.current?.scrollTo({ top: 0, behavior: 'instant' });
+      }
+      pendingResume.finish(true);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      pendingResume.finish(false);
+    };
+  }, [pendingResume, rawDiff]);
+
+  function pauseReview() {
+    diffViewRef.current?.freezeScroll();
+    const path = diffViewRef.current?.getBookmarkFile();
+    hiddenFile.current = positionKey && path ? { key: positionKey, path } : null;
+    if (positionKey && path) savePosition(positionKey, { path });
+  }
+
+  async function resumeReview() {
+    if (resumingReview.current || changingDiff || !positionKey || !info || !rawDiff) return false;
+    resumingReview.current = true;
+    const saved = hiddenFile.current;
+    setRefreshingDiff(true);
+    try {
+      const [summary, nextInfo] = await Promise.all([fetchDiffSummary(refParam, !hideWhitespace), fetchRepoInfo(refParam)]);
+      if (nextInfo.branch !== info.branch || nextInfo.root !== info.root || nextInfo.hostname !== info.hostname) return false;
+      const isLarge = summary.fileCount > summary.threshold;
+      if (isLarge && !allowLargeDiff) return false;
+      const [nextDiff, viewed] = await Promise.all([
+        summary.diff ?? fetchDiff(hideWhitespace, refParam),
+        summary.viewed ?? fetchViewedFiles(refParam).catch(() => undefined),
+      ]);
+      queryClient.setQueryData(['repo-info', refParam], nextInfo);
+      const patch = queryClient.setQueryData<ParsedDiff>(diffOptions(hideWhitespace, refParam).queryKey, nextDiff);
+      if (!patch) return false;
+      if (viewed) queryClient.setQueryData(viewedOptions(refParam).queryKey, viewed);
+      resetStaleness();
+      if (patch === rawDiff || patch.files.length === 0) return true;
+      const path = saved?.key === positionKey && patch.files.some(file => getFilePath(file) === saved.path) ? saved.path : null;
+      return await new Promise<boolean>(resolve => {
+        const timeout = setTimeout(() => resolve(false), RESUME_POSITION_TIMEOUT_MS);
+        const finish = (ok: boolean) => {
+          clearTimeout(timeout);
+          resolve(ok);
+        };
+        setPendingResume({ patch, path, finish });
+      });
+    } finally {
+      setPendingResume(null);
+      setRefreshingDiff(false);
+      resumingReview.current = false;
+    }
+  }
 
   const refreshRepoInfo = useCallback(() => {
     return queryClient.invalidateQueries({ queryKey: ['repo-info', refParam], exact: true }, { throwOnError: true });

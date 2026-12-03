@@ -21,6 +21,8 @@ export interface DiffViewHandle {
   scrollToThread: (threadId: string, filePath: string) => void;
   scrollToLine: (fileIndex: number, lineKey: string) => void;
   savePendingPosition: () => void;
+  getBookmarkFile: () => string | null;
+  freezeScroll: () => void;
 }
 
 const VIRTUALIZER_OVERSCAN = 3;
@@ -249,6 +251,11 @@ export function DiffView(props: DiffViewProps) {
   }, [positionKey, getTopVisibleFile]);
 
   useImperativeHandle(handle, () => ({
+    getBookmarkFile: () => restoringPosition.current ? null : getTopVisibleFile(),
+    freezeScroll: () => {
+      const main = scrollElementRef.current;
+      if (main) main.scrollTo({ top: main.scrollTop, left: main.scrollLeft, behavior: 'instant' });
+    },
     savePendingPosition: () => {
       if (positionKey && pendingPositionKey.current === positionKey) saveScrollPosition();
     },
@@ -278,7 +285,7 @@ export function DiffView(props: DiffViewProps) {
         'center',
       );
     },
-  }), [diff.files, virtualizer, settleScrollToElement, positionKey, saveScrollPosition, scrollToFile]);
+  }), [diff.files, virtualizer, settleScrollToElement, positionKey, saveScrollPosition, scrollToFile, getTopVisibleFile]);
 
   const handleScroll = useCallback(() => {
     if (!restoringPosition.current) pendingPositionKey.current = positionKey;
