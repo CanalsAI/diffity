@@ -1,9 +1,10 @@
-import { useRef, useState, useCallback, useImperativeHandle, useEffect } from 'react';
+import { useRef, useState, useCallback, useImperativeHandle, useEffect, useEffectEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParsedDiff } from '@diffity/parser';
 import { FileBlock, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
 import { useSearchHighlight } from '../../hooks/use-search-highlight';
 import { type ViewMode, getFilePath } from '../../lib/diff-utils';
+import { readPosition, savePosition } from '../../lib/review-position';
 import type { SearchMatch } from '../../lib/diff-search';
 import type { CommentThread, LineSelection } from '../comments/types';
 import type { CommentActions } from '../../hooks/use-comment-actions';
@@ -16,9 +17,10 @@ function flashThreadElement(element: Element) {
 }
 
 export interface DiffViewHandle {
-  scrollToFile: (path: string) => void;
+  scrollToFile: (path: string, options?: { highlight?: boolean }) => void;
   scrollToThread: (threadId: string, filePath: string) => void;
   scrollToLine: (fileIndex: number, lineKey: string) => void;
+  savePendingPosition: () => void;
 }
 
 const VIRTUALIZER_OVERSCAN = 3;
@@ -34,6 +36,7 @@ interface DiffViewProps {
   theme: 'light' | 'dark';
   collapsedFiles: Set<string>;
   onToggleCollapse: (path: string) => void;
+  positionKey?: string;
   reviewedFiles: Set<string>;
   onReviewedChange: (path: string, reviewed: boolean) => void;
   onActiveFileChange?: (path: string) => void;
@@ -73,7 +76,7 @@ function estimateFileHeight(file: { hunks: { lines: { length: number } }[]; isBi
 
 export function DiffView(props: DiffViewProps) {
   const {
-    diff, viewMode, theme, collapsedFiles, onToggleCollapse,
+    diff, viewMode, theme, collapsedFiles, onToggleCollapse, positionKey,
     reviewedFiles, onReviewedChange, onActiveFileChange, scrollRef,
     handle, baseRef, canRevert, onRevert,
     threads, commentsEnabled, commentActions, onAddThread,
@@ -103,123 +106,76 @@ export function DiffView(props: DiffViewProps) {
   });
 
   const scrollTargetRef = useRef<string | null>(null);
+  const restoringPosition = useRef(false);
+  const lastRestoredPositionKey = useRef<string | undefined>(undefined);
+  const positionRevision = useRef(0);
+  const pendingPositionKey = useRef<string | undefined>(undefined);
   const [highlightedFile, setHighlightedFile] = useState<string | null>(null);
 
-  const [pendingThreadScroll, setPendingThreadScroll] = useState<string | null>(null);
+  const stopSettlingScroll = useRef<(() => void) | null>(null);
 
-  const settleScrollToElement = useCallback((selector: string, align: ScrollLogicalPosition, onFound?: (el: Element) => void) => {
-    let disposed = false;
+  useEffect(() => () => stopSettlingScroll.current?.(), []);
+
+  const settleScrollToElement = useCallback((
+    selector: string,
+    align: ScrollLogicalPosition,
+    onFound?: (el: Element) => void,
+    onStop?: () => void,
+  ) => {
+    stopSettlingScroll.current?.();
     const scrollEl = scrollElementRef.current;
+    const input = new AbortController();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    let observer: MutationObserver | undefined;
+    let frame = 0;
+    const stop = () => {
+      if (input.signal.aborted) return;
+      input.abort();
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+      for (const timer of timers) clearTimeout(timer);
+      if (stopSettlingScroll.current === stop) stopSettlingScroll.current = null;
+      onStop?.();
+    };
+    stopSettlingScroll.current = stop;
+    for (const event of ['wheel', 'pointerdown', 'keydown']) {
+      window.addEventListener(event, stop, { capture: true, passive: true, signal: input.signal });
+    }
 
     const doScroll = () => {
+      if (frame) return true;
       const element = document.querySelector(selector);
       if (!element) {
         return false;
       }
-      requestAnimationFrame(() => {
-        if (!disposed) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (element.isConnected) {
           element.scrollIntoView({ behavior: 'instant', block: align });
           onFound?.(element);
         }
+        if (timers.length === 0) stop();
       });
       return true;
     };
 
-    if (doScroll()) {
-      return () => { disposed = true; };
-    }
+    if (doScroll()) return stop;
 
-    let observer: MutationObserver | null = null;
     if (scrollEl) {
       observer = new MutationObserver(() => {
-        if (doScroll()) {
-          observer?.disconnect();
-        }
+        if (doScroll()) observer?.disconnect();
       });
+      observer.observe(scrollEl, { childList: true, subtree: true });
     }
 
-    observer?.observe(scrollEl!, { childList: true, subtree: true });
-
-    const retryTimers = [50, 150, 300, 500].map((delay) =>
-      setTimeout(() => {
-        if (!disposed && doScroll()) {
-          observer?.disconnect();
-        }
-      }, delay)
-    );
-
-    const timeout = setTimeout(() => {
-      disposed = true;
-      observer?.disconnect();
-    }, 2000);
-
-    return () => {
-      disposed = true;
-      observer?.disconnect();
-      clearTimeout(timeout);
-      for (const timer of retryTimers) {
-        clearTimeout(timer);
-      }
-    };
+    for (const delay of [50, 150, 300, 500]) {
+      timers.push(setTimeout(() => {
+        if (doScroll()) observer?.disconnect();
+      }, delay));
+    }
+    timers.push(setTimeout(stop, 2000));
+    return stop;
   }, []);
-
-  useImperativeHandle(handle, () => ({
-    scrollToFile: (path: string) => {
-      const index = diff.files.findIndex((f) => getFilePath(f) === path);
-      if (index >= 0) {
-        scrollTargetRef.current = path;
-        setHighlightedFile(path);
-        virtualizer.scrollToIndex(index, { align: 'start' });
-        settleScrollToElement(`#file-${CSS.escape(encodeURIComponent(path))}`, 'start');
-      }
-    },
-    scrollToThread: (threadId: string, filePath: string) => {
-      const element = document.querySelector(`[data-thread-id="${threadId}"]`);
-      if (element) {
-        requestAnimationFrame(() => {
-          element.scrollIntoView({ behavior: 'instant', block: 'center' });
-          flashThreadElement(element);
-        });
-        return;
-      }
-
-      const index = diff.files.findIndex((f) => getFilePath(f) === filePath);
-      if (index >= 0) {
-        scrollTargetRef.current = filePath;
-        virtualizer.scrollToIndex(index, { align: 'start' });
-        setPendingThreadScroll(threadId);
-      }
-    },
-    scrollToLine: (fileIndex: number, lineKey: string) => {
-      if (fileIndex < 0 || fileIndex >= diff.files.length) {
-        return;
-      }
-      const path = getFilePath(diff.files[fileIndex]);
-      scrollTargetRef.current = path;
-      virtualizer.scrollToIndex(fileIndex, { align: 'center' });
-      settleScrollToElement(
-        `#file-${CSS.escape(encodeURIComponent(path))} [data-line-key="${lineKey}"]`,
-        'center',
-      );
-    },
-  }), [diff.files, virtualizer, settleScrollToElement]);
-
-  useEffect(() => {
-    if (!pendingThreadScroll) {
-      return;
-    }
-
-    const threadId = pendingThreadScroll;
-
-    return settleScrollToElement(
-      `[data-thread-id="${threadId}"]`,
-      'center',
-      (element) => {
-        setPendingThreadScroll(null);
-        flashThreadElement(element);
-      },
-    );
-  }, [pendingThreadScroll, settleScrollToElement]);
 
   const getTopVisibleFile = useCallback((): string | null => {
     const visibleItems = virtualizer.getVirtualItems();
@@ -242,7 +198,90 @@ export function DiffView(props: DiffViewProps) {
     return getFilePath(diff.files[visibleItems[0].index]);
   }, [virtualizer, diff.files]);
 
+  const scrollToFile = useCallback((path: string, { highlight, onStop }: { highlight?: boolean; onStop?: () => void } = {}) => {
+    const index = diff.files.findIndex(file => getFilePath(file) === path);
+    if (index < 0) return;
+    scrollTargetRef.current = path;
+    if (highlight) setHighlightedFile(path);
+    virtualizer.scrollToIndex(index, { align: 'start' });
+    return settleScrollToElement(`#file-${CSS.escape(encodeURIComponent(path))}`, 'start', undefined, onStop);
+  }, [diff.files, virtualizer, settleScrollToElement]);
+
+  const restorePosition = useEffectEvent((path: string) => {
+    restoringPosition.current = true;
+    let finishFrame = 0;
+    const stop = scrollToFile(path, {
+      onStop: () => {
+        finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
+      },
+    });
+    if (stop) onActiveFileChange?.(path);
+    else restoringPosition.current = false;
+    return () => {
+      stop?.();
+      cancelAnimationFrame(finishFrame);
+      restoringPosition.current = false;
+    };
+  });
+
+  useEffect(() => {
+    pendingPositionKey.current = undefined;
+    if (!positionKey || lastRestoredPositionKey.current === positionKey) return;
+    const revision = positionRevision.current;
+    let cancelRestore: (() => void) | undefined;
+    const cancelRead = readPosition(positionKey, (position) => {
+      lastRestoredPositionKey.current = positionKey;
+      if (position && revision === positionRevision.current) cancelRestore = restorePosition(position.path);
+    });
+    return () => {
+      cancelRead?.();
+      cancelRestore?.();
+    };
+  }, [positionKey]);
+
+  const saveScrollPosition = useCallback(() => {
+    if (!positionKey || restoringPosition.current) return;
+    const path = getTopVisibleFile();
+    if (!path) return;
+    pendingPositionKey.current = undefined;
+    positionRevision.current++;
+    savePosition(positionKey, { path });
+  }, [positionKey, getTopVisibleFile]);
+
+  useImperativeHandle(handle, () => ({
+    savePendingPosition: () => {
+      if (positionKey && pendingPositionKey.current === positionKey) saveScrollPosition();
+    },
+    scrollToFile,
+    scrollToThread: (threadId: string, filePath: string) => {
+      const selector = `[data-thread-id="${CSS.escape(threadId)}"]`;
+      if (!scrollElementRef.current?.querySelector(selector)) {
+        const index = diff.files.findIndex((f) => getFilePath(f) === filePath);
+        if (index < 0) return;
+        scrollTargetRef.current = filePath;
+        virtualizer.scrollToIndex(index, { align: 'start' });
+      }
+      const stop = settleScrollToElement(selector, 'center', element => {
+        stop();
+        flashThreadElement(element);
+      });
+    },
+    scrollToLine: (fileIndex: number, lineKey: string) => {
+      if (fileIndex < 0 || fileIndex >= diff.files.length) {
+        return;
+      }
+      const path = getFilePath(diff.files[fileIndex]);
+      scrollTargetRef.current = path;
+      virtualizer.scrollToIndex(fileIndex, { align: 'center' });
+      settleScrollToElement(
+        `#file-${CSS.escape(encodeURIComponent(path))} [data-line-key="${lineKey}"]`,
+        'center',
+      );
+    },
+  }), [diff.files, virtualizer, settleScrollToElement, positionKey, saveScrollPosition, scrollToFile]);
+
   const handleScroll = useCallback(() => {
+    if (!restoringPosition.current) pendingPositionKey.current = positionKey;
     if (!onActiveFileChange) {
       return;
     }
@@ -260,7 +299,7 @@ export function DiffView(props: DiffViewProps) {
     }
 
     onActiveFileChange(topFile);
-  }, [getTopVisibleFile, onActiveFileChange]);
+  }, [getTopVisibleFile, onActiveFileChange, positionKey]);
 
   const items = virtualizer.getVirtualItems();
   const [paddingTop, paddingBottom] = items.length > 0
@@ -280,6 +319,7 @@ export function DiffView(props: DiffViewProps) {
         }
       }}
       onScroll={handleScroll}
+      onScrollEnd={saveScrollPosition}
       className="flex-1 overflow-y-auto pb-12"
     >
       <div className="py-2" style={{ paddingTop, paddingBottom }}>
