@@ -248,20 +248,24 @@ export function DiffView(props: DiffViewProps) {
     }
     let finishFrame = 0;
     let positioned = false;
+    let restoredOffset: number | undefined;
     const stop = scrollToFile(path, {
       waitForExpansion: expand,
       restore: (element, lastFrame) => {
         const main = scrollElementRef.current;
         if (!main) return;
         const rect = element.getBoundingClientRect();
-        const matches = unchanged && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height;
-        // A file can mount before its comments and virtualized neighbors finish measuring.
-        if (unchanged && !matches && unchanged.layout.startsWith(`${viewMode}:${rect.width}:`) && !lastFrame) {
+        const sameWidthAndMode = unchanged?.layout.startsWith(`${viewMode}:${rect.width}:`);
+        if (unchanged && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height) {
+          restoredOffset = unchanged.offset;
+        }
+        // Keep an offset that already matched if later measurements only change the file height.
+        if (restoredOffset !== undefined && (!sameWidthAndMode || restoredOffset >= rect.height)) return;
+        if (sameWidthAndMode && restoredOffset === undefined && !lastFrame) {
           positioned = false;
           return;
         }
-        const offset = matches ? unchanged.offset : 0;
-        const top = main.scrollTop + rect.top - main.getBoundingClientRect().top + offset;
+        const top = main.scrollTop + rect.top - main.getBoundingClientRect().top + (restoredOffset ?? 0);
         const destination = Math.max(0, Math.min(top, main.scrollHeight - main.clientHeight));
         const inPosition = Math.abs(main.scrollTop - destination) < 1;
         if (!inPosition) main.scrollTo({ top: destination, behavior: 'instant' });
