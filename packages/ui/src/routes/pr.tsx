@@ -148,6 +148,11 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   const [mode, setMode] = useState(() => getViewMode(new URLSearchParams(searchParams).get('view')));
   const [help, setHelp] = useState(false);
   const search = useDiffSearch(diff, viewport, setCollapsed);
+  const expandedFiles = useMemo(() => {
+    const paths = new Set(commentCounts.keys());
+    if (search.searchExpandFile) paths.add(search.searchExpandFile);
+    return paths;
+  }, [commentCounts, search.searchExpandFile]);
   function navigate(path: string) {
     setActive(path);
     viewport.current?.scrollToFile(path);
@@ -235,9 +240,9 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? <DiffViewport diff={diff} viewMode={mode} handle={viewport}
         positionKey={'diffity-position:pr:' + review.url} onRestoreOpenFile={path => setCollapsed(v => updatePaths(v, [path], false))} collapsedFiles={collapsed} onActiveFileChange={setActive}
         searchMatches={search.searchMatches} currentSearchMatchId={search.currentMatchId}
-        searchActive={!!search.debouncedSearchQuery} renderFile={(file, { expanded, onExpand }) => {
+        searchActive={!!search.debouncedSearchQuery} expandedFiles={expandedFiles} renderFile={(file, { expanded, onExpand }) => {
           const path = getFilePath(file);
-          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || commentCounts.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
+          return <FileDiff prUrl={review.url} expanded={expanded} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
             onViewed={value => setViewed(v => updatePaths(v, [path], value))} onCollapse={() => toggle(path)} />;
         }} /> : <p role="status" className="p-4">No changed files.</p>}</div>
     </div>

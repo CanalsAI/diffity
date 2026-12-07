@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -18,6 +18,12 @@ const elements = Object.fromEntries(inlineTags.map(Tag => [Tag, ({ children }: {
   Tag === 'br' || Tag === 'hr' ? <Tag /> : <Tag>{children}</Tag>]));
 
 const InsideLink = createContext(false);
+
+function commentHref(href: string | undefined, base: string) {
+  if (!href || !URL.canParse(href, base)) return;
+  const resolved = new URL(href, base);
+  return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.href : undefined;
+}
 
 function CommentImage({ src, alt }: { src?: string; alt?: string }) {
   const linked = useContext(InsideLink);
@@ -43,7 +49,7 @@ function CommentBody({ body, url }: { body: string; url: string }) {
     <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]} allowedElements={[...inlineTags, 'a', 'img', 'div', 'span', 'picture']}
       components={{ ...elements, code: CommentCode, div: ({ children }) => <div>{children}</div>, span: ({ children }) => <>{children}</>,
         picture: ({ children }) => <span className="mr-2 inline-block rounded-md border border-border px-2 py-0.5 text-xs font-medium">{children}</span>,
-        a: ({ href, children }) => <a href={href && URL.canParse(href, url) ? new URL(href, url).href : undefined} target="_blank" rel="noreferrer"><InsideLink.Provider value>{children}</InsideLink.Provider></a>,
+        a: ({ href, children }) => <a href={commentHref(href, url)} target="_blank" rel="noreferrer"><InsideLink.Provider value>{children}</InsideLink.Provider></a>,
         img: CommentImage,
       }}>{body}</Markdown>
   </div>;
@@ -65,8 +71,16 @@ export function PrThread({ thread, showHunk }: { thread: PublishedThread; showHu
   const bot = isBugbot(first?.author);
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
   const [open, setOpen] = useState(!bot && !thread.isResolved);
+  const articleRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = articleRef.current;
+    if (!el) return;
+    const openThread = () => setOpen(true);
+    el.addEventListener('diffity:focus-thread', openThread);
+    return () => el.removeEventListener('diffity:focus-thread', openThread);
+  }, []);
   const replies = thread.comments.length - 1;
-  return <article data-thread-id={thread.url} data-unresolved-thread={thread.isResolved ? undefined : ''} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
+  return <article ref={articleRef} data-thread-id={thread.url} data-unresolved-thread={thread.isResolved ? undefined : ''} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
     <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="group/thread">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg-secondary px-3 py-2 text-base font-medium hover:bg-hover [&::-webkit-details-marker]:hidden">
         <ChevronDownIcon className="size-6 shrink-0 -rotate-90 text-text-secondary group-open/thread:rotate-0" />

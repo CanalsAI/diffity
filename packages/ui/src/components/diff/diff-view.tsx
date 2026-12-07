@@ -68,7 +68,7 @@ interface DiffViewProps {
   searchExpandFile: string | null;
 }
 
-function estimateFileHeight(file: { hunks: { lines: { length: number } }[]; isBinary: boolean }, collapsed: boolean): number {
+function estimateFileHeight(file: { hunks: { lines: { length: number } }[]; isBinary: boolean }, collapsed: boolean, expanded: boolean): number {
   if (collapsed) {
     return FILE_HEADER_HEIGHT;
   }
@@ -79,7 +79,7 @@ function estimateFileHeight(file: { hunks: { lines: { length: number } }[]; isBi
   for (const hunk of file.hunks) {
     lineCount += hunk.lines.length;
   }
-  if (lineCount >= LARGE_DIFF_LINE_THRESHOLD) {
+  if (lineCount >= LARGE_DIFF_LINE_THRESHOLD && !expanded) {
     return EMPTY_CONTENT_HEIGHT;
   }
   return FILE_HEADER_HEIGHT + lineCount * LINE_HEIGHT + file.hunks.length * HUNK_HEADER_HEIGHT + FILE_BLOCK_PADDING;
@@ -126,12 +126,13 @@ export function DiffView(props: DiffViewProps) {
 type ViewportProps = Pick<DiffViewProps, 'diff' | 'viewMode' | 'collapsedFiles' | 'positionKey' |
   'onActiveFileChange' | 'scrollRef' | 'handle' | 'searchMatches' | 'currentSearchMatchId' | 'searchActive'> & {
   onRestoreOpenFile?: (path: string) => void;
+  expandedFiles?: Set<string>;
   renderFile: (file: ReviewDiff['files'][number], options: { highlighted: boolean; onHighlightEnd: () => void;
     expanded: boolean; onExpand: (path: string) => void }) => React.ReactNode;
 };
 
 export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile, positionKey, onActiveFileChange,
-  scrollRef, handle, searchMatches, currentSearchMatchId, searchActive, renderFile }: ViewportProps) {
+  scrollRef, handle, searchMatches, currentSearchMatchId, searchActive, expandedFiles, renderFile }: ViewportProps) {
   const scrollElementRef = useRef<HTMLElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
   const [expandedLargeDiffs, setExpandedLargeDiffs] = useState<Set<string>>(new Set());
@@ -147,10 +148,14 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
     active: searchActive,
   });
 
+  const fileExpanded = (path: string) => expandedLargeDiffs.has(path) || !!expandedFiles?.has(path);
   const virtualizer = useVirtualizer({
     count: diff.files.length,
     getScrollElement: () => scrollElementRef.current,
-    estimateSize: (index) => estimateFileHeight(diff.files[index], collapsedFiles.has(getFilePath(diff.files[index]))),
+    estimateSize: (index) => {
+      const path = getFilePath(diff.files[index]);
+      return estimateFileHeight(diff.files[index], collapsedFiles.has(path), fileExpanded(path));
+    },
     overscan: VIRTUALIZER_OVERSCAN,
   });
 
@@ -170,6 +175,7 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
     align: ScrollLogicalPosition,
     onFound?: (el: Element) => void,
     onStop?: () => void,
+    keepCorrecting = false,
   ) => {
     stopSettlingScroll.current?.();
     const scrollEl = scrollElementRef.current;
@@ -208,7 +214,8 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
       return true;
     };
 
-    if (doScroll()) return stop;
+    const visible = doScroll();
+    if (visible && !keepCorrecting) return stop;
 
     if (scrollEl) {
       observer = new MutationObserver(() => {
@@ -366,10 +373,12 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
         scrollTargetRef.current = filePath;
         virtualizer.scrollToIndex(index, { align: 'start' });
       }
-      const stop = settleScrollToElement(selector, 'center', element => {
-        stop();
+      let flashed = false;
+      settleScrollToElement(selector, 'center', element => {
+        if (flashed) return;
+        flashed = true;
         flashThreadElement(element);
-      });
+      }, undefined, true);
     },
     scrollToLine: (fileIndex: number, lineKey: string) => {
       if (fileIndex < 0 || fileIndex >= diff.files.length) {
@@ -440,7 +449,7 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
               {renderFile(file, {
                 highlighted: highlightedFile === filePath,
                 onHighlightEnd: () => { if (highlightedFile === filePath) setHighlightedFile(null); },
-                expanded: expandedLargeDiffs.has(filePath),
+                expanded: fileExpanded(filePath),
                 onExpand: handleExpandLargeDiff,
               })}
             </div>
