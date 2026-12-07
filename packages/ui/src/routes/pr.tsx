@@ -16,7 +16,7 @@ import { renderSplitRows } from '../components/diff/hunk-block-split';
 import { useKeyboard } from '../hooks/use-keyboard';
 import { useDiffSearch } from '../hooks/use-diff-search';
 import { getViewMode, saveViewMode } from '../lib/view-mode';
-import { requestHostClose } from '../lib/embedding';
+import { requestHostClose, shouldRequestHostClose } from '../lib/embedding';
 import { sortFilesByTree } from '../lib/file-tree';
 import { getAutoCollapsedPaths, getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
 import { placeThreads } from '../lib/pr-review';
@@ -179,7 +179,14 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     onFindInDiff: search.focusDiffSearch,
     onFocusSearch: () => document.querySelector<HTMLInputElement>('[placeholder="Filter files..."]')?.focus(),
     onShowHelp: () => setHelp(true),
-    onEscape: event => { if (help) setHelp(false); else if (!event.defaultPrevented) requestHostClose(); },
+    onEscape: event => {
+      if (help) setHelp(false);
+      else if (window.parent !== window && shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
+        viewport.current?.freezeScroll();
+        viewport.current?.saveCurrentPosition();
+        requestHostClose();
+      }
+    },
   });
   return <PrDiffTheme.Provider value={theme}><div className="flex h-screen flex-col bg-bg text-text">
     <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">
