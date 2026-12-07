@@ -21,6 +21,7 @@ interface FileTreeItemProps {
   onCollapseDir?: (path: string) => void;
   onExpandOnly?: (path: string) => void;
   onFileClick: (path: string) => void;
+  onCommentedFileClick?: (path: string) => void;
   onReviewedChangeMany?: (paths: string[], reviewed: boolean) => void;
 }
 
@@ -31,9 +32,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     activeFile,
     reviewedFiles,
     commentCountsByFile,
-    expandedDirs,
-    onToggleDir,
-    onCollapseDir,
+    onCommentedFileClick,
     onExpandOnly,
     onFileClick,
   } = props;
@@ -48,13 +47,19 @@ export function FileTreeItem(props: FileTreeItemProps) {
   const isActive = activeFile === node.path;
   const isReviewed = reviewedFiles.has(node.path);
   const threadCount = commentCountsByFile.get(node.path) ?? 0;
-  const hasComments = threadCount > 0;
+  const commentCountLabel = `${threadCount} open comment thread${threadCount === 1 ? '' : 's'}`;
+  const badge = (
+    <>
+      <CommentIcon className="w-3 h-3" />
+      <span className="text-[10px] font-semibold leading-none">{threadCount}</span>
+    </>
+  );
   const renamedFrom = node.file?.status === 'renamed' && node.file.oldPath !== node.file.newPath ? node.file.oldPath : null;
 
   return (
-    <button
+    <div
       className={cn(
-        'flex items-center gap-1.5 w-full py-1 pr-2 text-left text-[13px] cursor-pointer border-l-2',
+        'relative flex items-center gap-1.5 w-full py-1 pr-2 text-[13px] border-l-2',
         isActive
           ? 'bg-active border-l-accent'
           : 'border-l-transparent hover:bg-hover',
@@ -62,7 +67,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
       )}
       style={{ paddingLeft: `${paddingLeft + 15}px` }}
       title={renamedFrom ? `${renamedFrom} → ${node.path}` : undefined}
-      onClick={() => onFileClick(node.path)}
       onContextMenu={(e) => {
         if (!onExpandOnly) {
           return;
@@ -77,24 +81,33 @@ export function FileTreeItem(props: FileTreeItemProps) {
         onFileClick(node.path);
       }}
     >
-      {node.file ? <StatusBadge status={node.file.status} compact /> : <FileIcon className="w-4 h-4 shrink-0 text-text-muted" />}
-      <span className="flex-1 min-w-0">
-        <span className={cn('block truncate text-text', isReviewed && 'line-through')}>{node.name}</span>
-        {renamedFrom && <span className="block truncate text-[11px] leading-tight text-text-muted">← {renamedFrom}</span>}
-      </span>
-      {hasComments && (
-        <span
-          className="flex items-center gap-1 text-accent shrink-0"
-          title={`${threadCount} open comment thread${threadCount === 1 ? '' : 's'}`}
-        >
-          <CommentIcon className="w-3 h-3" />
-          <span className="text-[10px] font-semibold leading-none">{threadCount}</span>
+      <button
+        className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer after:absolute after:inset-0"
+        onClick={() => onFileClick(node.path)}
+      >
+        {node.file ? <StatusBadge status={node.file.status} compact /> : <FileIcon className="w-4 h-4 shrink-0 text-text-muted" />}
+        <span className="flex-1 min-w-0">
+          <span className={cn('block truncate text-text', isReviewed && 'line-through')}>{node.name}</span>
+          {renamedFrom && <span className="block truncate text-[11px] leading-tight text-text-muted">← {renamedFrom}</span>}
         </span>
+        {threadCount > 0 && !onCommentedFileClick && (
+          <span className="flex items-center gap-1 text-accent shrink-0" title={commentCountLabel}>{badge}</span>
+        )}
+      </button>
+      {threadCount > 0 && onCommentedFileClick && (
+        <button
+          className="relative flex items-center gap-1 -my-1 py-1 px-1 text-accent shrink-0 cursor-pointer rounded hover:bg-hover"
+          aria-label={`Jump to first open comment in ${node.path}`}
+          title={`Jump to first open comment (${commentCountLabel})`}
+          onClick={() => onCommentedFileClick(node.path)}
+        >
+          {badge}
+        </button>
       )}
       {isReviewed && (
         <span className="text-added text-[10px] shrink-0" title="Viewed">&#10003;</span>
       )}
-    </button>
+    </div>
   );
 }
 
@@ -246,6 +259,7 @@ function DirTreeItem(props: DirTreeItemProps) {
           onCollapseDir={onCollapseDir}
           onExpandOnly={onExpandOnly}
           onFileClick={onFileClick}
+          onCommentedFileClick={props.onCommentedFileClick}
           onReviewedChangeMany={onReviewedChangeMany}
         />
       ))}
