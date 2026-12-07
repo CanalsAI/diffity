@@ -31,3 +31,16 @@ export function placeThreads(files: DiffFile[], threads: PublishedThread[]) {
   }
   return { inline, conversation, earlier };
 }
+
+// `inline` keeps threads in comment order. Walk the diff so the first open thread is the uppermost one.
+export function threadsByFile(files: DiffFile[], inline: Map<DiffLine, PublishedThread[]>) {
+  const counts = new Map<string, number>(), first = new Map<string, string>();
+  for (const file of files) for (const hunk of file.hunks) for (const line of hunk.lines) {
+    for (const thread of inline.get(line) ?? []) {
+      if (!thread.path || thread.isResolved) continue;
+      counts.set(thread.path, (counts.get(thread.path) ?? 0) + 1);
+      if (!first.has(thread.path)) first.set(thread.path, thread.url);
+    }
+  }
+  return { counts, first };
+}

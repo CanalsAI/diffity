@@ -19,7 +19,7 @@ import { getViewMode, saveViewMode } from '../lib/view-mode';
 import { requestHostClose } from '../lib/embedding';
 import { sortFilesByTree } from '../lib/file-tree';
 import { getAutoCollapsedPaths, getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
-import { placeThreads } from '../lib/pr-review';
+import { placeThreads, threadsByFile } from '../lib/pr-review';
 import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 import { PrDiffTheme, usePrDiffTokens } from '../hooks/use-pr-diff-tokens';
@@ -118,15 +118,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   const [openedConversation, setOpenedConversation] = useState(false);
   const [openedEarlier, setOpenedEarlier] = useState(false);
   const conversationCount = conversation.length + earlier.length;
-  const byFile = useMemo(() => {
-    const counts = new Map<string, number>(), first = new Map<string, string>();
-    for (const group of inline.values()) for (const thread of group) {
-      if (!thread.path || thread.isResolved) continue;
-      counts.set(thread.path, (counts.get(thread.path) ?? 0) + 1);
-      if (!first.has(thread.path)) first.set(thread.path, thread.url);
-    }
-    return { counts, first };
-  }, [inline]);
+  const byFile = useMemo(() => threadsByFile(files, inline), [files, inline]);
   const [active, setActive] = useState(files.length ? getFilePath(files[0]) : null);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   const [viewed, setViewed] = useState(() => {
