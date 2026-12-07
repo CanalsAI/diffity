@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -65,10 +65,18 @@ export function PrThread({ thread, showHunk }: { thread: PublishedThread; showHu
   const bot = isBugbot(first?.author);
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
   const [open, setOpen] = useState(!bot && !thread.isResolved);
+  const article = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = article.current;
+    if (!element) return;
+    const openThread = () => setOpen(true);
+    element.addEventListener('diffity:focus-thread', openThread);
+    return () => element.removeEventListener('diffity:focus-thread', openThread);
+  }, []);
   const replies = thread.comments.length - 1;
-  return <article data-thread-id={thread.url} data-unresolved-thread={thread.isResolved ? undefined : ''} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
+  return <article ref={article} data-thread-id={thread.url} data-unresolved-thread={thread.isResolved ? undefined : ''} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
     <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="group/thread">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg-secondary px-3 py-2 text-base font-medium hover:bg-hover [&::-webkit-details-marker]:hidden">
+      <summary className="thread-card flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg-secondary px-3 py-2 text-base font-medium hover:bg-hover [&::-webkit-details-marker]:hidden">
         <ChevronDownIcon className="size-6 shrink-0 -rotate-90 text-text-secondary group-open/thread:rotate-0" />
         <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>

@@ -18,6 +18,20 @@ describe('published review diff', () => {
     expect(conversation).toEqual([]);
   });
 
+  it('keeps file-level threads on a binary file and counts only open threads', () => {
+    const path = 'logo.png';
+    const files = parseDiff('diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ').files;
+    const open: PublishedThread = { ...thread, path, subjectType: 'FILE', line: null, isResolved: false };
+    const resolved = { ...open, url: 'resolved', isResolved: true };
+
+    const placed = placeThreads(files, [resolved, open]);
+
+    expect(placed.fileThreads.get(path)).toEqual([resolved, open]);
+    expect(placed.commentCounts.get(path)).toBe(1);
+    expect(placed.openInlineFiles.has(path)).toBe(false);
+    expect(placed.conversation).toEqual([]);
+  });
+
   it('groups unresolved outdated threads separately and omits resolved outdated threads', () => {
     const outdated = { ...thread, isOutdated: true, hunk: '-original' };
     const unanchored = { ...thread, line: 99 };
