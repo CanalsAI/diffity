@@ -1,4 +1,4 @@
-import { useRef, useState, useCallback, useImperativeHandle, useEffect, useEffectEvent } from 'react';
+import { useRef, useState, useCallback, useImperativeHandle, useLayoutEffect, useEffect, useEffectEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ReviewDiff } from '../../lib/api';
 import { FileBlock, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
@@ -224,7 +224,7 @@ export function DiffView(props: DiffViewProps) {
     return settleScrollToElement(selector, 'start', onFound, onStop);
   }, [diff.files, virtualizer, settleScrollToElement]);
 
-  const restorePosition = useEffectEvent(({ path, exact }: ReviewPosition) => {
+  const restorePosition = useEffectEvent(({ path, exact }: ReviewPosition, reveal: () => void) => {
     restoringPosition.current = true;
     const unchanged = exact && exact.revision === diff.revision ? exact : undefined;
     const expand = unchanged?.largeDiffExpanded === true;
@@ -233,22 +233,32 @@ export function DiffView(props: DiffViewProps) {
       handleExpandLargeDiff(path);
     }
     let finishFrame = 0;
+    let target: Element | undefined;
     const stop = scrollToFile(path, {
       waitForExpansion: expand,
-      onFound: unchanged ? (element) => {
-        const main = scrollElementRef.current;
-        const rect = element.getBoundingClientRect();
-        if (main && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height) {
-          const top = main.scrollTop + rect.top - main.getBoundingClientRect().top + unchanged.offset;
-          main.scrollTo({ top, behavior: 'instant' });
-        }
-      } : undefined,
+      onFound: element => {
+        target = element;
+        stop?.();
+      },
       onStop: () => {
-        finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
+        finishFrame = requestAnimationFrame(() => {
+          const main = scrollElementRef.current;
+          if (main && target?.isConnected) {
+            const rect = target.getBoundingClientRect();
+            const exactLayout = unchanged && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height;
+            const offset = exactLayout ? unchanged.offset : 0;
+            main.scrollTo({ top: main.scrollTop + rect.top - main.getBoundingClientRect().top + offset, behavior: 'instant' });
+          }
+          restoringPosition.current = false;
+          reveal();
+        });
       },
     });
     if (stop) onActiveFileChange?.(path);
-    else restoringPosition.current = false;
+    else {
+      restoringPosition.current = false;
+      reveal();
+    }
     return () => {
       stop?.();
       cancelAnimationFrame(finishFrame);
@@ -256,18 +266,32 @@ export function DiffView(props: DiffViewProps) {
     };
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     pendingPositionKey.current = undefined;
-    if (!positionKey || lastRestoredPositionKey.current === positionKey) return;
+    const main = scrollElementRef.current;
+    if (!main || !positionKey || lastRestoredPositionKey.current === positionKey) return;
     const revision = positionRevision.current;
-    let cancelRestore: (() => void) | undefined;
-    const cancelRead = readPosition(positionKey, (position) => {
+    main.style.visibility = 'hidden';
+    const reveal = () => {
+      main.style.visibility = '';
       lastRestoredPositionKey.current = positionKey;
-      if (position && revision === positionRevision.current) cancelRestore = restorePosition(position);
+    };
+    let cancelRestore: (() => void) | undefined;
+    // An older host may never answer the position request.
+    const timeout = setTimeout(() => {
+      cancelRead?.();
+      reveal();
+    }, 250);
+    const cancelRead = readPosition(positionKey, position => {
+      clearTimeout(timeout);
+      if (position && revision === positionRevision.current) cancelRestore = restorePosition(position, reveal);
+      else reveal();
     });
     return () => {
+      clearTimeout(timeout);
       cancelRead?.();
       cancelRestore?.();
+      main.style.visibility = '';
     };
   }, [positionKey]);
 
