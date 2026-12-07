@@ -18,8 +18,8 @@ interface Entry {
 interface Review extends Entry { state: string; submittedAt: string | null }
 interface Reply extends Entry { diffHunk: string; state: 'PENDING' | 'SUBMITTED' }
 interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
-interface Anchors { path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean }
-interface Thread extends Anchors { originalLine: number | null; subjectType: string; id: string; comments: Page<Reply> }
+interface Anchors { subjectType: 'FILE' | 'LINE'; path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean }
+interface Thread extends Anchors { originalLine: number | null; id: string; comments: Page<Reply> }
 export interface PublishedThread extends Partial<Anchors> {
   url: string;
   hunk?: string;
@@ -82,7 +82,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     ...comments.map(c => ({ url: c.url, comments: [format(c)] })),
     ...reviews.filter(r => r.state !== 'PENDING' && r.body.trim()).map(r => ({ url: r.url, comments: [format(r, r.submittedAt ?? r.createdAt)] })),
   ];
-  for (const { id, comments, originalLine, subjectType, ...anchor } of threads) {
+  for (const { id, comments, originalLine, ...anchor } of threads) {
     const entries = await collect(comments, async cursor => {
       const data = await query<{ node: { comments: Page<Reply> } }>(
         `query($id:ID!, $cursor:String!) { node(id:$id) { ... on PullRequestReviewThread { ${replies(', after:$cursor')} } } }`,
@@ -91,7 +91,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     });
     const published = entries.filter(c => c.state === 'SUBMITTED');
     if (entries[0]?.state !== 'SUBMITTED') continue;
-    if (subjectType === 'LINE' && anchor.diffSide === 'LEFT' && !anchor.isOutdated) anchor.line ??= originalLine;
+    if (anchor.subjectType === 'LINE' && anchor.diffSide === 'LEFT' && !anchor.isOutdated) anchor.line ??= originalLine;
     discussion.push({ ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
   }
   // The diff endpoint always serves the latest patch. Verify its anchors still belong to this revision.

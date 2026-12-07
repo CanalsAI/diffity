@@ -41,8 +41,8 @@ function checkoutUrl(search: string) {
   return '/diff?' + params;
 }
 
-function FileDiff({ file, prUrl, inline, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
-  file: DiffFile; prUrl: string; inline: Map<Line, PublishedThread[]>; mode: ViewMode; collapsed: boolean;
+function FileDiff({ file, prUrl, inline, fileThreads, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
+  file: DiffFile; prUrl: string; fileThreads?: PublishedThread[]; inline: Map<Line, PublishedThread[]>; mode: ViewMode; collapsed: boolean;
   expanded: boolean; onExpand: () => void;
   viewed: boolean; onViewed: (value: boolean) => void; onCollapse: () => void;
 }) {
@@ -79,6 +79,9 @@ function FileDiff({ file, prUrl, inline, mode, collapsed, viewed, onViewed, onCo
       <label className="ml-auto flex items-center gap-1 font-sans text-xs"><input type="checkbox" checked={viewed}
         onChange={e => onViewed(e.target.checked)} /> Viewed</label>
     </h2>
+    {!collapsed && fileThreads && <div className="border-t border-border px-3 py-2 [&>article]:max-w-3xl">
+      {fileThreads.map(thread => <Thread key={thread.url} thread={thread} />)}
+    </div>}
     {!collapsed && (large ? <button onClick={onExpand} className="w-full p-4 text-sm text-accent">Load diff ({totalLines} lines)</button>
       : !file.hunks.length ? <p className="p-3 text-sm text-text-secondary">{file.isBinary ? 'Binary file' : file.status}</p>
       : <table className={'w-full border-collapse ' + (mode === 'split' ? 'table-fixed' : '')}>
@@ -114,18 +117,10 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
   }, [review.patch, revision]);
   const { files } = diff;
-  const { inline, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
+  const { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
   const [openedConversation, setOpenedConversation] = useState(false);
   const [openedEarlier, setOpenedEarlier] = useState(false);
   const conversationCount = conversation.length + earlier.length;
-  const commentCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const group of inline.values()) for (const thread of group) {
-      if (!thread.path || thread.isResolved) continue;
-      counts.set(thread.path, (counts.get(thread.path) ?? 0) + 1);
-    }
-    return counts;
-  }, [inline]);
   const [active, setActive] = useState(files.length ? getFilePath(files[0]) : null);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   const [viewed, setViewed] = useState(() => {
@@ -237,7 +232,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         searchMatches={search.searchMatches} currentSearchMatchId={search.currentMatchId}
         searchActive={!!search.debouncedSearchQuery} renderFile={(file, { expanded, onExpand }) => {
           const path = getFilePath(file);
-          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || commentCounts.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
+          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || openInlineFiles.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} fileThreads={fileThreads.get(path)} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
             onViewed={value => setViewed(v => updatePaths(v, [path], value))} onCollapse={() => toggle(path)} />;
         }} /> : <p role="status" className="p-4">No changed files.</p>}</div>
     </div>

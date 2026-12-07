@@ -10,6 +10,9 @@ export function lineNumber(line: DiffLine, side: CommentSide) {
 
 export function placeThreads(files: DiffFile[], threads: PublishedThread[]) {
   const inline = new Map<DiffLine, PublishedThread[]>();
+  const fileThreads = new Map<string, PublishedThread[]>();
+  const commentCounts = new Map<string, number>();
+  const openInlineFiles = new Set<string>();
   const conversation: PublishedThread[] = [];
   const earlier: PublishedThread[] = [];
   for (const thread of threads) {
@@ -26,8 +29,19 @@ export function placeThreads(files: DiffFile[], threads: PublishedThread[]) {
         if (anchor) break;
       }
     }
-    if (anchor) inline.set(anchor, [...(inline.get(anchor) ?? []), thread]);
-    else conversation.push(thread);
+    if (file && thread.subjectType === 'FILE') {
+      const path = getFilePath(file);
+      fileThreads.set(path, [...(fileThreads.get(path) ?? []), thread]);
+    } else if (anchor) {
+      inline.set(anchor, [...(inline.get(anchor) ?? []), thread]);
+      if (!thread.isResolved && thread.path) openInlineFiles.add(thread.path);
+    } else {
+      conversation.push(thread);
+      continue;
+    }
+    if (!thread.isResolved && thread.path) {
+      commentCounts.set(thread.path, (commentCounts.get(thread.path) ?? 0) + 1);
+    }
   }
-  return { inline, conversation, earlier };
+  return { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier };
 }
