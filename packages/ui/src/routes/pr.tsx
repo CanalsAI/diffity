@@ -101,7 +101,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     return true;
   }, () => {
     viewport.current?.freezeScroll();
-    viewport.current?.saveCurrentPosition();
+    viewport.current?.savePendingPosition();
   });
   return <ReviewDiff key={[loaderData.url, loaderData.base, loaderData.head].join(':')} review={loaderData} viewport={viewport} />;
 }
@@ -183,7 +183,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       if (help) setHelp(false);
       else if (window.parent !== window && shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
         viewport.current?.freezeScroll();
-        viewport.current?.saveCurrentPosition();
+        viewport.current?.savePendingPosition();
         requestHostClose();
       }
     },
