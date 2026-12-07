@@ -39,7 +39,7 @@ function checkoutUrl(search: string) {
 }
 
 function FileDiff({ file, prUrl, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
-  file: DiffFile; prUrl: string; inline: Map<Line[]>; mode: ViewMode; collapsed: boolean;
+  file: DiffFile; prUrl: string; mode: ViewMode; collapsed: boolean;
   expanded: boolean; onExpand: () => void;
   viewed: boolean; onViewed: (value: boolean) => void; onCollapse: () => void;
 }) {
