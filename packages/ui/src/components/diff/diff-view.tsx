@@ -249,8 +249,9 @@ export function DiffView(props: DiffViewProps) {
             const offset = exactLayout ? unchanged.offset : 0;
             main.scrollTo({ top: main.scrollTop + rect.top - main.getBoundingClientRect().top + offset, behavior: 'instant' });
           }
-          restoringPosition.current = false;
           reveal();
+          // The final scroll event belongs to restoration, even when the browser clamps its offset.
+          finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
         });
       },
     });
