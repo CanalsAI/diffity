@@ -4,7 +4,7 @@ import type { ReviewDiff } from '../../lib/api';
 import { FileBlock, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
 import { useSearchHighlight } from '../../hooks/use-search-highlight';
 import { type ViewMode, getFilePath } from '../../lib/diff-utils';
-import { readPosition, savePosition, type ReviewPosition } from '../../lib/review-position';
+import { createRestoreOffset, fileLayout, readPosition, savePosition, type ReviewPosition } from '../../lib/review-position';
 import type { SearchMatch } from '../../lib/diff-search';
 import type { CommentThread, LineSelection } from '../comments/types';
 import type { CommentActions } from '../../hooks/use-comment-actions';
@@ -37,10 +37,6 @@ function fileSelector(path: string) {
 }
 
 type RestoreScroll = (element: Element, lastFrame: boolean) => void;
-
-function fileLayout(mode: ViewMode, rect: DOMRect) {
-  return `${mode}:${rect.width}:${rect.height}`;
-}
 
 interface DiffViewProps {
   diff: ReviewDiff;
@@ -248,24 +244,19 @@ export function DiffView(props: DiffViewProps) {
     }
     let finishFrame = 0;
     let positioned = false;
-    let restoredOffset: number | undefined;
+    const restoreOffset = createRestoreOffset(unchanged, viewMode);
     const stop = scrollToFile(path, {
       waitForExpansion: expand,
       restore: (element, lastFrame) => {
         const main = scrollElementRef.current;
         if (!main) return;
         const rect = element.getBoundingClientRect();
-        const sameWidthAndMode = unchanged?.layout.startsWith(`${viewMode}:${rect.width}:`);
-        if (unchanged && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height) {
-          restoredOffset = unchanged.offset;
-        }
-        // Keep an offset that already matched if later measurements only change the file height.
-        if (restoredOffset !== undefined && (!sameWidthAndMode || restoredOffset >= rect.height)) return;
-        if (sameWidthAndMode && restoredOffset === undefined && !lastFrame) {
+        const offset = restoreOffset(rect, lastFrame);
+        if (offset === undefined) {
           positioned = false;
           return;
         }
-        const top = main.scrollTop + rect.top - main.getBoundingClientRect().top + (restoredOffset ?? 0);
+        const top = main.scrollTop + rect.top - main.getBoundingClientRect().top + offset;
         const destination = Math.max(0, Math.min(top, main.scrollHeight - main.clientHeight));
         const inPosition = Math.abs(main.scrollTop - destination) < 1;
         if (!inPosition) main.scrollTo({ top: destination, behavior: 'instant' });

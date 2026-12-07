@@ -1,7 +1,29 @@
+import type { ViewMode } from './diff-utils';
+
 export type ReviewPosition = {
   path: string;
   exact?: { revision: string; offset: number; layout: string; largeDiffExpanded?: boolean };
 };
+
+type FileSize = Pick<DOMRect, 'width' | 'height'>;
+
+export function fileLayout(mode: ViewMode, { width, height }: FileSize) {
+  return `${mode}:${width}:${height}`;
+}
+
+export function createRestoreOffset(saved: ReviewPosition['exact'], mode: ViewMode) {
+  let matched = false;
+  return (size: FileSize, lastFrame: boolean): number | undefined => {
+    if (!saved) return 0;
+    const sameWidthAndMode = saved.layout.startsWith(`${mode}:${size.width}:`);
+    if (sameWidthAndMode && saved.offset < size.height) {
+      matched ||= saved.layout === fileLayout(mode, size);
+      if (matched) return saved.offset;
+    }
+    // Wait for a compatible measurement, then fall back to the file header at the deadline.
+    return !lastFrame && (sameWidthAndMode || matched) ? undefined : 0;
+  };
+}
 
 let optedIn = false;
 
