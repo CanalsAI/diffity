@@ -36,6 +36,8 @@ function fileSelector(path: string) {
   return `#file-${CSS.escape(encodeURIComponent(path))}`;
 }
 
+type RestoreScroll = (element: Element, lastFrame: boolean) => void;
+
 function fileLayout(mode: ViewMode, rect: DOMRect) {
   return `${mode}:${rect.width}:${rect.height}`;
 }
@@ -129,9 +131,9 @@ export function DiffView(props: DiffViewProps) {
 
   const settleScrollToElement = useCallback((
     selector: string,
-    align: ScrollLogicalPosition,
+    align: ScrollLogicalPosition | RestoreScroll,
     onFound?: (el: Element) => void,
-    onStop?: () => void,
+    onStop?: (interruptedByInput: boolean) => void,
   ) => {
     stopSettlingScroll.current?.();
     const scrollEl = scrollElementRef.current;
@@ -139,14 +141,14 @@ export function DiffView(props: DiffViewProps) {
     const timers: ReturnType<typeof setTimeout>[] = [];
     let observer: MutationObserver | undefined;
     let frame = 0;
-    const stop = () => {
+    const stop = (event?: Event) => {
       if (input.signal.aborted) return;
       input.abort();
       observer?.disconnect();
       cancelAnimationFrame(frame);
       for (const timer of timers) clearTimeout(timer);
       if (stopSettlingScroll.current === stop) stopSettlingScroll.current = null;
-      onStop?.();
+      onStop?.(event !== undefined);
     };
     stopSettlingScroll.current = stop;
     for (const event of ['wheel', 'pointerdown', 'keydown']) {
@@ -158,6 +160,18 @@ export function DiffView(props: DiffViewProps) {
       const element = document.querySelector(selector);
       if (!element) {
         return false;
+      }
+      if (typeof align === 'function') {
+        const deadline = performance.now() + 500;
+        const restore = (now: number) => {
+          const current = element.isConnected ? element : document.querySelector(selector);
+          const lastFrame = now >= deadline;
+          if (current) align(current, lastFrame);
+          if (lastFrame) stop();
+          else frame = requestAnimationFrame(restore);
+        };
+        frame = requestAnimationFrame(restore);
+        return true;
       }
       frame = requestAnimationFrame(() => {
         frame = 0;
@@ -209,11 +223,11 @@ export function DiffView(props: DiffViewProps) {
     return getFilePath(diff.files[visibleItems[0].index]);
   }, [virtualizer, diff.files]);
 
-  const scrollToFile = useCallback((path: string, { highlight, waitForExpansion, onFound, onStop }: {
+  const scrollToFile = useCallback((path: string, { highlight, waitForExpansion, restore, onStop }: {
     highlight?: boolean;
     waitForExpansion?: boolean;
-    onFound?: (el: Element) => void;
-    onStop?: () => void;
+    restore?: RestoreScroll;
+    onStop?: (interruptedByInput: boolean) => void;
   } = {}) => {
     const index = diff.files.findIndex(file => getFilePath(file) === path);
     if (index < 0) return;
@@ -221,7 +235,7 @@ export function DiffView(props: DiffViewProps) {
     if (highlight) setHighlightedFile(path);
     virtualizer.scrollToIndex(index, { align: 'start' });
     const selector = fileSelector(path) + (waitForExpansion ? '[data-large-diff-expanded]' : '');
-    return settleScrollToElement(selector, 'start', onFound, onStop);
+    return settleScrollToElement(selector, restore ?? 'start', undefined, onStop);
   }, [diff.files, virtualizer, settleScrollToElement]);
 
   const restorePosition = useEffectEvent(({ path, exact }: ReviewPosition, reveal: () => void) => {
@@ -233,26 +247,31 @@ export function DiffView(props: DiffViewProps) {
       handleExpandLargeDiff(path);
     }
     let finishFrame = 0;
-    let target: Element | undefined;
+    let positioned = false;
     const stop = scrollToFile(path, {
       waitForExpansion: expand,
-      onFound: element => {
-        target = element;
-        stop?.();
+      restore: (element, lastFrame) => {
+        const main = scrollElementRef.current;
+        if (!main) return;
+        const rect = element.getBoundingClientRect();
+        const matches = unchanged && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height;
+        // A file can mount before its comments and virtualized neighbors finish measuring.
+        if (unchanged && !matches && unchanged.layout.startsWith(`${viewMode}:${rect.width}:`) && !lastFrame) {
+          positioned = false;
+          return;
+        }
+        const offset = matches ? unchanged.offset : 0;
+        const top = main.scrollTop + rect.top - main.getBoundingClientRect().top + offset;
+        const destination = Math.max(0, Math.min(top, main.scrollHeight - main.clientHeight));
+        const inPosition = Math.abs(main.scrollTop - destination) < 1;
+        if (!inPosition) main.scrollTo({ top: destination, behavior: 'instant' });
+        if ((positioned && inPosition) || lastFrame) reveal();
+        positioned = true;
       },
-      onStop: () => {
-        finishFrame = requestAnimationFrame(() => {
-          const main = scrollElementRef.current;
-          if (main && target?.isConnected) {
-            const rect = target.getBoundingClientRect();
-            const exactLayout = unchanged && unchanged.layout === fileLayout(viewMode, rect) && unchanged.offset < rect.height;
-            const offset = exactLayout ? unchanged.offset : 0;
-            main.scrollTo({ top: main.scrollTop + rect.top - main.getBoundingClientRect().top + offset, behavior: 'instant' });
-          }
-          reveal();
-          // The final scroll event belongs to restoration, even when the browser clamps its offset.
-          finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
-        });
+      onStop: interruptedByInput => {
+        reveal();
+        if (interruptedByInput) restoringPosition.current = false;
+        else finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
       },
     });
     if (stop) onActiveFileChange?.(path);
