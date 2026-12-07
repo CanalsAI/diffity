@@ -118,14 +118,13 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   const [openedConversation, setOpenedConversation] = useState(false);
   const [openedEarlier, setOpenedEarlier] = useState(false);
   const conversationCount = conversation.length + earlier.length;
-  const byFile = useMemo(() => {
-    const counts = new Map<string, number>(), first = new Map<string, string>();
+  const commentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
     for (const group of inline.values()) for (const thread of group) {
       if (!thread.path || thread.isResolved) continue;
       counts.set(thread.path, (counts.get(thread.path) ?? 0) + 1);
-      if (!first.has(thread.path)) first.set(thread.path, thread.url);
     }
-    return { counts, first };
+    return counts;
   }, [inline]);
   const [active, setActive] = useState(files.length ? getFilePath(files[0]) : null);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
@@ -143,7 +142,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   const { autoCollapse } = useAutoCollapse();
   const [collapsed, setCollapsed] = useState(() => {
     const paths = autoCollapse ? getAutoCollapsedPaths(files) : new Set<string>();
-    for (const path of byFile.counts.keys()) paths.delete(path);
+    for (const path of commentCounts.keys()) paths.delete(path);
     return paths;
   });
   const [mode, setMode] = useState(() => getViewMode(new URLSearchParams(searchParams).get('view')));
@@ -206,12 +205,12 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     </header>
     {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent">View on GitHub</a></p>}
     <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-      {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar files={files} activeFile={active} reviewedFiles={viewed} commentCountsByFile={byFile.counts}
+      {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar files={files} activeFile={active} reviewedFiles={viewed} commentCountsByFile={commentCounts}
         onFileClick={navigate} onReviewedChangeMany={(paths, add) => setViewed(v => updatePaths(v, paths, add))}
         onCommentedFileClick={path => {
           setActive(path);
           setCollapsed(v => updatePaths(v, [path], false));
-          viewport.current?.scrollToThread(byFile.first.get(path)!, path);
+          viewport.current?.scrollToThread(null, path);
         }} /></div>}
       {conversationCount > 0 && <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
         <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg px-4 text-base font-semibold hover:bg-hover [&::-webkit-details-marker]:hidden">
@@ -231,7 +230,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         searchMatches={search.searchMatches} currentSearchMatchId={search.currentMatchId}
         searchActive={!!search.debouncedSearchQuery} renderFile={(file, { expanded, onExpand }) => {
           const path = getFilePath(file);
-          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || byFile.counts.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
+          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || commentCounts.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
             onViewed={value => setViewed(v => updatePaths(v, [path], value))} onCollapse={() => toggle(path)} />;
         }} /> : <p role="status" className="p-4">No changed files.</p>}</div>
     </div>

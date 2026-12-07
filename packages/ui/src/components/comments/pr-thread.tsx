@@ -66,7 +66,7 @@ export function PrThread({ thread, showHunk }: { thread: PublishedThread; showHu
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
   const [open, setOpen] = useState(!bot && !thread.isResolved);
   const replies = thread.comments.length - 1;
-  return <article data-thread-id={thread.url} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
+  return <article data-thread-id={thread.url} data-unresolved-thread={thread.isResolved ? undefined : ''} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
     <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="group/thread">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg-secondary px-3 py-2 text-base font-medium hover:bg-hover [&::-webkit-details-marker]:hidden">
         <ChevronDownIcon className="size-6 shrink-0 -rotate-90 text-text-secondary group-open/thread:rotate-0" />
