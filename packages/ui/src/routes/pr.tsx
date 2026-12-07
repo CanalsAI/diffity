@@ -146,7 +146,14 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     onFindInDiff: search.focusDiffSearch,
     onFocusSearch: () => document.querySelector<HTMLInputElement>('[placeholder="Filter files..."]')?.focus(),
     onShowHelp: () => setHelp(true),
-    onEscape: event => { if (help) setHelp(false); else if (!event.defaultPrevented) requestHostClose(); },
+    onEscape: event => {
+      if (help) setHelp(false);
+      else if (!event.defaultPrevented) {
+        viewport.current?.freezeScroll();
+        viewport.current?.savePendingPosition();
+        requestHostClose();
+      }
+    },
   });
   return <PrDiffTheme.Provider value={theme}><div className="flex h-screen flex-col bg-bg text-text">
     <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">

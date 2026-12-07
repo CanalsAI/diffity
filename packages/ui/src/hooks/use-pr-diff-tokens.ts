@@ -31,7 +31,9 @@ export function usePrDiffTokens(hunks: DiffHunk[], path: string | null, prUrl?: 
 
   const fallback = useMemo(() => {
     const map = new Map<string, SyntaxToken[]>();
-    if (!path) return map;
+    // Embedding grammars need the base file's carried state. Coloring a hunk
+    // alone keeps the outer language for a script, style, or fence opened above it.
+    if (!path || embedsLanguages) return map;
     for (const hunk of hunks) {
       for (const side of ['old', 'new'] as const) {
         const rows = hunk.lines.filter(line => lineNumber(line, side) !== null);
@@ -44,6 +46,6 @@ export function usePrDiffTokens(hunks: DiffHunk[], path: string | null, prUrl?: 
       }
     }
     return map;
-  }, [hunks, highlight, theme, path]);
+  }, [hunks, highlight, theme, path, embedsLanguages]);
   return syntax ?? fallback;
 }
