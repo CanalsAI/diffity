@@ -59,13 +59,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
   return (
     <div
       className={cn(
-        'relative flex items-center gap-1.5 w-full py-1 pr-2 text-[13px] border-l-2',
+        'flex w-full text-[13px] border-l-2',
         isActive
           ? 'bg-active border-l-accent'
           : 'border-l-transparent hover:bg-hover',
         isReviewed && 'opacity-50'
       )}
-      style={{ paddingLeft: `${paddingLeft + 15}px` }}
       title={renamedFrom ? `${renamedFrom} → ${node.path}` : undefined}
       onContextMenu={(e) => {
         if (!onExpandOnly) {
@@ -82,7 +81,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
       }}
     >
       <button
-        className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer after:absolute after:inset-0"
+        className="flex flex-1 min-w-0 items-center gap-1.5 py-1 pr-2 text-left cursor-pointer"
+        style={{ paddingLeft: `${paddingLeft + 15}px` }}
         onClick={() => onFileClick(node.path)}
       >
         {node.file ? <StatusBadge status={node.file.status} compact /> : <FileIcon className="w-4 h-4 shrink-0 text-text-muted" />}
@@ -93,19 +93,20 @@ export function FileTreeItem(props: FileTreeItemProps) {
         {threadCount > 0 && !onCommentedFileClick && (
           <span className="flex items-center gap-1 text-accent shrink-0" title={commentCountLabel}>{badge}</span>
         )}
+        {isReviewed && (
+          <span className="text-added text-[10px] shrink-0" title="Viewed">&#10003;</span>
+        )}
       </button>
       {threadCount > 0 && onCommentedFileClick && (
         <button
-          className="relative flex items-center gap-1 -my-1 py-1 px-1 text-accent shrink-0 cursor-pointer rounded hover:bg-hover"
+          className="flex items-center gap-1 py-1 pl-1 pr-2 text-accent shrink-0 cursor-pointer rounded hover:bg-hover"
           aria-label={`Jump to first open comment in ${node.path}`}
+          aria-description={commentCountLabel}
           title={`Jump to first open comment (${commentCountLabel})`}
           onClick={() => onCommentedFileClick(node.path)}
         >
           {badge}
         </button>
-      )}
-      {isReviewed && (
-        <span className="text-added text-[10px] shrink-0" title="Viewed">&#10003;</span>
       )}
     </div>
   );
