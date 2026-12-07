@@ -150,7 +150,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       if (help) setHelp(false);
       else if (window.parent !== window && shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
         viewport.current?.freezeScroll();
-        viewport.current?.saveCurrentPosition();
+        viewport.current?.savePendingPosition();
         requestHostClose();
       }
     },
