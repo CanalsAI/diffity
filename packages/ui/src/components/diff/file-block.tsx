@@ -38,7 +38,7 @@ import { scrollToElement } from '../../lib/dom-utils';
 export const LARGE_DIFF_LINE_THRESHOLD = 200;
 
 
-function getTotalLineCount(file: DiffFile): number {
+export function getTotalLineCount(file: DiffFile): number {
   let count = 0;
   for (const hunk of file.hunks) {
     count += hunk.lines.length;

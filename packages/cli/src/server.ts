@@ -43,6 +43,7 @@ import {
 import {
   detectRemote as detectGitHubRemote,
   fetchDetails as fetchGitHubDetails,
+  getPublishedReview,
   getReviewCommentCount,
   pushComments as pushGitHubComments,
   pullComments as pullGitHubComments,
@@ -460,6 +461,29 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           return;
         }
 
+        if (pathname === '/api/github/published-review') {
+          res.removeHeader('Access-Control-Allow-Origin');
+          res.setHeader('Cache-Control', 'no-store');
+          if (req.method !== 'GET' || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+            sendError(res, 403, 'Expected a same-origin read');
+            return;
+          }
+          const pr = url.searchParams.get('pr') ?? '';
+          const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(pr);
+          if (!githubRemote || !match || !Number.isSafeInteger(Number(match[3]))) {
+            sendError(res, 400, 'Expected a GitHub pull request');
+            return;
+          }
+          const [, owner, repo, number] = match;
+          const origin = githubRemote.owner + '/' + githubRemote.repo;
+          if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase() && (await fetchGitHubDetails())?.prUrl !== pr) {
+            sendError(res, 403, 'This PR does not belong to this checkout');
+            return;
+          }
+          sendJson(res, await getPublishedReview(owner, repo, Number(number)));
+          return;
+        }
+
         if (pathname === '/api/github/review-comment-count') {
           const prNumber = Number(url.searchParams.get('pr'));
           if (!githubRemote || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
@@ -691,7 +715,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
 
         let filePath = join(uiDir, pathname);
         let checkout: string | undefined;
-        if (pathname === '/' || /^\/diff\/*$/.test(pathname)) {
+        if (pathname === '/' || /^\/(?:diff|pr)\/*$/.test(pathname)) {
           filePath = join(filePath, 'index.html');
           if (pathname !== '/' && !url.searchParams.get('ref')) {
             if (registryInfo) checkout = `${hostname()}:${registryInfo.repoRoot}`;

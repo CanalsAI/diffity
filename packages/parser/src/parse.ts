@@ -8,7 +8,16 @@ import type {
 } from './types.js';
 import { computeWordDiff } from './word-diff.js';
 
-const DIFF_HEADER_RE = /^diff --git a\/(.*) b\/(.*)$/;
+const DIFF_HEADER_RE = /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.*) ("b\/(?:[^"\\]|\\.)*"|b\/.*)$/;
+const escapes: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
+function gitPath(raw: string): string {
+  if (!raw.startsWith('"')) return raw;
+  return raw.slice(1, -1).replace(/(?:\\[0-7]{3})+|\\(.)/g, (escaped, char: string | undefined) => {
+    if (char !== undefined) return escapes[char] ?? char;
+    const bytes = escaped.slice(1).split('\\').map((octal: string) => parseInt(octal, 8));
+    return new TextDecoder().decode(Uint8Array.from(bytes));
+  });
+}
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 const OLD_FILE_RE = /^--- (.+)$/;
 const NEW_FILE_RE = /^\+\+\+ (.+)$/;
@@ -89,8 +98,8 @@ export function parseDiff(raw: string): ParsedDiff {
         files.push(currentFile);
       }
       currentFile = {
-        oldPath: diffMatch[1],
-        newPath: diffMatch[2],
+        oldPath: stripPrefix(gitPath(diffMatch[1])),
+        newPath: stripPrefix(gitPath(diffMatch[2])),
         status: 'modified',
         hunks: [],
         additions: 0,
@@ -146,7 +155,7 @@ export function parseDiff(raw: string): ParsedDiff {
 
     const renameFromMatch = line.match(RENAME_FROM_RE);
     if (renameFromMatch) {
-      currentFile.oldPath = renameFromMatch[1];
+      currentFile.oldPath = gitPath(renameFromMatch[1]);
       currentFile.status = 'renamed';
       i++;
       continue;
@@ -154,7 +163,7 @@ export function parseDiff(raw: string): ParsedDiff {
 
     const renameToMatch = line.match(RENAME_TO_RE);
     if (renameToMatch) {
-      currentFile.newPath = renameToMatch[1];
+      currentFile.newPath = gitPath(renameToMatch[1]);
       currentFile.status = 'renamed';
       i++;
       continue;
@@ -162,7 +171,7 @@ export function parseDiff(raw: string): ParsedDiff {
 
     const copyFromMatch = line.match(COPY_FROM_RE);
     if (copyFromMatch) {
-      currentFile.oldPath = copyFromMatch[1];
+      currentFile.oldPath = gitPath(copyFromMatch[1]);
       currentFile.status = 'copied';
       i++;
       continue;
@@ -170,15 +179,15 @@ export function parseDiff(raw: string): ParsedDiff {
 
     const copyToMatch = line.match(COPY_TO_RE);
     if (copyToMatch) {
-      currentFile.newPath = copyToMatch[1];
+      currentFile.newPath = gitPath(copyToMatch[1]);
       currentFile.status = 'copied';
       i++;
       continue;
     }
 
     const oldFileMatch = line.match(OLD_FILE_RE);
-    if (oldFileMatch) {
-      const path = stripPrefix(oldFileMatch[1]);
+    if (!currentHunk && oldFileMatch) {
+      const path = stripPrefix(gitPath(oldFileMatch[1].split('\t')[0]));
       currentFile.oldPath = path;
       if (path === '/dev/null') {
         currentFile.status = 'added';
@@ -188,8 +197,8 @@ export function parseDiff(raw: string): ParsedDiff {
     }
 
     const newFileMatch = line.match(NEW_FILE_RE);
-    if (newFileMatch) {
-      const path = stripPrefix(newFileMatch[1]);
+    if (!currentHunk && newFileMatch) {
+      const path = stripPrefix(gitPath(newFileMatch[1].split('\t')[0]));
       currentFile.newPath = path;
       if (path === '/dev/null') {
         currentFile.status = 'deleted';

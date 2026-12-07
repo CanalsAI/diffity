@@ -9,6 +9,22 @@ const fixture = (name: string) =>
   readFileSync(resolve(__dirname, './fixtures', name), 'utf-8');
 
 describe('parseDiff', () => {
+  it('keeps Git-quoted UTF-8 paths and header-like source lines in their own file', () => {
+    const diff = String.raw`diff --git a/plain.ts b/plain.ts
+@@ -1 +1 @@
+--- old
++++ new
+diff --git "a/caf\303\251.ts" "b/caf\303\251.ts"
+--- "a/caf\303\251.ts"
++++ "b/caf\303\251.ts"
+@@ -1 +1 @@
+-one
++two`;
+    const { files } = parseDiff(diff);
+    expect(files.map(file => file.newPath)).toEqual(['plain.ts', 'café.ts']);
+    expect(files.map(file => file.hunks[0].lines.map(line => line.content))).toEqual([['-- old', '++ new'], ['one', 'two']]);
+  });
+
   describe('basic formats', () => {
     it('parses single file with additions only', () => {
       const result = parseDiff(fixture('single-file-additions.diff'));
