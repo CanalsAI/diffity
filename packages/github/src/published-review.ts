@@ -18,7 +18,7 @@ interface Entry {
 interface Review extends Entry { state: string; submittedAt: string | null }
 interface Reply extends Entry { diffHunk: string; state: 'PENDING' | 'SUBMITTED' }
 interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
-interface Anchors { path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean }
+interface Anchors { path: string; line: number | null; originalLine: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean }
 interface Thread extends Anchors { id: string; comments: Page<Reply> }
 export interface PublishedThread extends Partial<Anchors> {
   url: string;
@@ -32,7 +32,7 @@ const replies = (after = '') => `comments(first:50${after}) { ${pageInfo} nodes 
 const fields = {
   comments: entry,
   reviews: entry + ' submittedAt state',
-  reviewThreads: 'id path line diffSide isOutdated isResolved ' + replies(),
+  reviewThreads: 'id path line originalLine diffSide isOutdated isResolved ' + replies(),
 };
 interface Connections { comments: Page<Entry>; reviews: Page<Review>; reviewThreads: Page<Thread> }
 interface Pull extends Connections {

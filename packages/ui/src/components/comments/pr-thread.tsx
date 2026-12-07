@@ -49,10 +49,10 @@ function CommentBody({ body, url }: { body: string; url: string }) {
   </div>;
 }
 
-function OriginalHunk({ path, patch }: { path: string; patch: string }) {
+function OriginalHunk({ path, patch, baseRef }: { path: string; patch: string; baseRef?: string }) {
   // GitHub supplies a bare hunk. The parser expects a file header before it.
   const hunks = useMemo(() => parseDiff('diff --git a/file b/file\n' + patch).files[0]?.hunks ?? [], [patch]);
-  const tokens = usePrDiffTokens(hunks, path);
+  const tokens = usePrDiffTokens(hunks, path, { baseRef });
   return <div className="mt-2 max-h-48 overflow-auto rounded border border-border">
     {hunks.length ? <table className="w-full border-collapse">
       {hunks.map(hunk => <HunkBlock key={hunk.header} hunk={hunk} syntaxMap={tokens} />)}
@@ -60,24 +60,25 @@ function OriginalHunk({ path, patch }: { path: string; patch: string }) {
   </div>;
 }
 
-export function PrThread({ thread, showHunk }: { thread: PublishedThread; showHunk?: boolean }) {
+export function PrThread({ thread, showHunk, baseRef }: { thread: PublishedThread; showHunk?: boolean; baseRef?: string }) {
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
   const [open, setOpen] = useState(!bot && !thread.isResolved);
   const replies = thread.comments.length - 1;
+  const anchor = thread.line ?? thread.originalLine;
   return <article data-thread-id={thread.url} className="my-1 w-full overflow-hidden rounded-lg border border-border bg-bg text-left font-sans text-text">
     <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="group/thread">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg-secondary px-3 py-2 text-base font-medium hover:bg-hover [&::-webkit-details-marker]:hidden">
         <ChevronDownIcon className="size-6 shrink-0 -rotate-90 text-text-secondary group-open/thread:rotate-0" />
-        <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
+        <span className="min-w-0 flex-1 truncate">{anchor && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{anchor}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>
         {replies > 0 && <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
         {[thread.isOutdated && 'Outdated', thread.isResolved && 'Resolved'].filter(Boolean).map(label =>
           <span key={String(label)} className="rounded-full border border-border px-2 text-xs font-medium text-text-secondary">{label}</span>)}
       </summary>
       {open && <>{showHunk && thread.path && <div className="border-t border-border px-4 py-2 font-mono text-xs">{thread.path}
-        {thread.hunk && <OriginalHunk path={thread.path} patch={thread.hunk} />}</div>}
+        {thread.hunk && <OriginalHunk path={thread.path} patch={thread.hunk} baseRef={baseRef} />}</div>}
       {thread.comments.map((c,i) => <div key={i} className="space-y-2 border-t border-border px-4 py-3">
         <header className="flex items-center gap-2 text-sm">
           <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-bg-secondary text-xs font-semibold">{isBugbot(c.author) ? <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z" /></svg> : c.author?.[0]?.toUpperCase() || '?'}</span>

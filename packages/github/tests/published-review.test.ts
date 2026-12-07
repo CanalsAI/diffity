@@ -46,3 +46,25 @@ test('keeps submitted replies across pages and excludes private review drafts', 
 
   assert.deepEqual(review.threads.map(t => [t.url, t.comments.map(c => c.body)]), [['root', ['published', 'published reply']]]);
 });
+
+test('keeps originalLine when a deleted line has no line', async () => {
+  const submitted = { author: { login: 'Ben' }, body: 'deleted', createdAt: '2026-01-02', url: 'root', diffHunk: '@@ -4 +3,0 @@', state: 'SUBMITTED' };
+  const thread = { id: 'one', path: 'a.ts', line: null, originalLine: 4, diffSide: 'LEFT', isOutdated: false, isResolved: false, comments: page([submitted]) };
+  const read = async (...args: string[]) => {
+    if (args[0] === '-H') return 'patch';
+    const query = args.join(' ');
+    if (query.includes('changedFiles')) {
+      assert.match(query, /originalLine/);
+      return response({ ...initial, reviewThreads: page([thread]) });
+    }
+    return response(revision);
+  };
+
+  const review = await getPublishedReview('org', 'repo', 1, read);
+  const [published] = review.threads;
+
+  assert.equal(published.line, null);
+  assert.equal(published.originalLine, 4);
+  assert.equal(published.diffSide, 'LEFT');
+  assert.equal(published.path, 'a.ts');
+});

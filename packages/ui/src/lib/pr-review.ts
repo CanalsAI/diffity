@@ -19,10 +19,12 @@ export function placeThreads(files: DiffFile[], threads: PublishedThread[]) {
     }
     const file = thread.path && files.find(file => getFilePath(file) === thread.path);
     const side = thread.diffSide === 'LEFT' ? 'old' : 'new';
+    // A deletion is not in the new file, so GitHub leaves line null and stores the left-side anchor in originalLine.
+    const anchorLine = thread.line ?? thread.originalLine;
     let anchor: DiffLine | undefined;
-    if (file && thread.line) {
+    if (file && anchorLine) {
       for (const hunk of file.hunks) {
-        anchor = hunk.lines.find(line => lineNumber(line, side) === thread.line);
+        anchor = hunk.lines.find(line => lineNumber(line, side) === anchorLine);
         if (anchor) break;
       }
     }

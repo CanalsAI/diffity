@@ -22,6 +22,7 @@ export interface DiffViewHandle {
   scrollToLine: (fileIndex: number, lineKey: string) => void;
   savePendingPosition: () => void;
   saveCurrentPosition: () => string | null;
+  restoreSavedPosition: () => void;
   freezeScroll: () => void;
 }
 
@@ -355,6 +356,13 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
       if (main) main.scrollTo({ top: main.scrollTop, left: main.scrollLeft, behavior: 'instant' });
     },
     savePendingPosition,
+    restoreSavedPosition: () => {
+      if (!positionKey) return;
+      const revision = positionRevision.current;
+      readPosition(positionKey, position => {
+        if (position && revision === positionRevision.current) restorePosition(position);
+      });
+    },
     scrollToFile,
     scrollToThread: (threadId: string, filePath: string) => {
       const selector = `[data-thread-id="${CSS.escape(threadId)}"]`;
@@ -381,7 +389,7 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
         'center',
       );
     },
-  }), [diff.files, virtualizer, settleScrollToElement, saveCurrentPosition, savePendingPosition, scrollToFile]);
+  }), [diff.files, virtualizer, settleScrollToElement, saveCurrentPosition, savePendingPosition, scrollToFile, positionKey]);
 
   const handleScroll = useCallback(() => {
     if (!restoringPosition.current) pendingPositionKey.current = positionKey;

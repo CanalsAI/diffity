@@ -18,6 +18,15 @@ describe('published review diff', () => {
     expect(conversation).toEqual([]);
   });
 
+  it('anchors a deleted line from originalLine when GitHub leaves line null', () => {
+    const deleted = { ...thread, line: null, originalLine: 3 };
+    const outdated = { ...deleted, url: 'old', isOutdated: true };
+    const { inline, conversation, earlier } = placeThreads([file], [deleted, outdated]);
+    expect(inline.get(hunk.lines[0])).toEqual([deleted]);
+    expect(conversation).toEqual([]);
+    expect(earlier).toEqual([outdated]);
+  });
+
   it('groups unresolved outdated threads separately and omits resolved outdated threads', () => {
     const outdated = { ...thread, isOutdated: true, hunk: '-original' };
     const unanchored = { ...thread, line: 99 };
