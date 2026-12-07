@@ -46,3 +46,20 @@ test('keeps submitted replies across pages and excludes private review drafts', 
 
   assert.deepEqual(review.threads.map(t => [t.url, t.comments.map(c => c.body)]), [['root', ['published', 'published reply']]]);
 });
+
+test('keeps an original line anchor only for current deleted-side line comments', async () => {
+  const reply = { state: 'SUBMITTED', url: 'root', body: 'review', createdAt: '2026-01-01' };
+  const left = { subjectType: 'LINE', line: null, originalLine: 12, diffSide: 'LEFT', isOutdated: false, comments: page([reply]) };
+  const threads = [left, { ...left, line: 7 }, { ...left, subjectType: 'FILE' }, { ...left, isOutdated: true }, { ...left, diffSide: 'RIGHT' }];
+  const read = async (...args: string[]) => {
+    if (args[0] === '-H') return 'patch';
+    const selection = args.join(' ');
+    if (!selection.includes('changedFiles')) return response(revision);
+    assert.match(selection, /originalLine subjectType/);
+    return response({ ...initial, reviewThreads: page(threads) });
+  };
+
+  const review = await getPublishedReview('org', 'repo', 1, read);
+
+  assert.deepEqual(review.threads.map(thread => thread.line), [12, 7, null, null, null]);
+});

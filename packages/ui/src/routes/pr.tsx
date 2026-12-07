@@ -41,15 +41,15 @@ function checkoutUrl(search: string) {
   return '/diff?' + params;
 }
 
-function FileDiff({ file, inline, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
-  file: DiffFile; inline: Map<Line, PublishedThread[]>; mode: ViewMode; collapsed: boolean;
+function FileDiff({ file, prUrl, inline, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
+  file: DiffFile; prUrl: string; inline: Map<Line, PublishedThread[]>; mode: ViewMode; collapsed: boolean;
   expanded: boolean; onExpand: () => void;
   viewed: boolean; onViewed: (value: boolean) => void; onCollapse: () => void;
 }) {
   const path = getFilePath(file);
   const totalLines = getTotalLineCount(file);
   const large = totalLines >= LARGE_DIFF_LINE_THRESHOLD && !expanded;
-  const tokens = usePrDiffTokens(file.hunks, collapsed || large ? null : path);
+  const tokens = usePrDiffTokens(file.hunks, collapsed || large ? null : path, prUrl, file.oldBlob);
   function renderHunk(hunk: DiffHunk) {
     function after(line: Line) {
       return inline.get(line)?.map(thread => {
@@ -72,7 +72,7 @@ function FileDiff({ file, inline, mode, collapsed, viewed, onViewed, onCollapse,
       })}
     </tbody>;
   }
-  return <section id={'file-' + encodeURIComponent(path)} className="mx-4 my-3 overflow-clip rounded border border-border">
+  return <section data-large-diff-expanded={expanded && !collapsed ? '' : undefined} id={'file-' + encodeURIComponent(path)} className="mx-4 my-3 overflow-clip rounded border border-border">
     <h2 className="sticky top-0 z-10 flex items-center gap-2 bg-bg-secondary px-3 py-2 font-mono text-sm">
       <button aria-expanded={!collapsed} onClick={onCollapse}>{collapsed ? '▸' : '▾'} {path}</button>{' '}
       <span className="text-added">+{file.additions}</span> <span className="text-deleted">−{file.deletions}</span>
@@ -95,19 +95,24 @@ function updatePaths(previous: Set<string>, paths: string[], add: boolean) {
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const revalidator = useRevalidator();
+  const viewport = useRef<DiffViewHandle>(null);
   useReviewHost(async () => {
     await revalidator.revalidate();
     return true;
-  }, () => {});
-  return <ReviewDiff key={[loaderData.url, loaderData.base, loaderData.head].join(':')} review={loaderData} />;
+  }, () => {
+    viewport.current?.freezeScroll();
+    viewport.current?.saveCurrentPosition();
+  });
+  return <ReviewDiff key={[loaderData.url, loaderData.base, loaderData.head].join(':')} review={loaderData} viewport={viewport} />;
 }
 
-function ReviewDiff({ review }: { review: PublishedReview }) {
+function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {
   const { search: searchParams } = useLocation();
+  const revision = review.base + ':' + review.head;
   const diff = useMemo(() => {
-    const parsed = parseDiff(review.patch);
-    return { ...parsed, files: sortFilesByTree(parsed.files) };
-  }, [review.patch]);
+    const parsed = parseDiff(review.patch, { includeBlobIds: true });
+    return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
+  }, [review.patch, revision]);
   const { files } = diff;
   const { inline, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
   const [openedConversation, setOpenedConversation] = useState(false);
@@ -122,10 +127,8 @@ function ReviewDiff({ review }: { review: PublishedReview }) {
     }
     return { counts, first };
   }, [inline]);
-  const viewport = useRef<DiffViewHandle>(null);
   const [active, setActive] = useState(files.length ? getFilePath(files[0]) : null);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
-  const revision = review.base + ':' + review.head;
   const [viewed, setViewed] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(viewedKey) ?? 'null');
@@ -223,11 +226,12 @@ function ReviewDiff({ review }: { review: PublishedReview }) {
           </details>}
         </div>}
       </details>}
-      <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? <DiffViewport diff={diff} viewMode={mode} handle={viewport} collapsedFiles={collapsed} onActiveFileChange={setActive}
+      <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? <DiffViewport diff={diff} viewMode={mode} handle={viewport}
+        positionKey={'diffity-position:pr:' + review.url} onRestoreOpenFile={path => setCollapsed(v => updatePaths(v, [path], false))} collapsedFiles={collapsed} onActiveFileChange={setActive}
         searchMatches={search.searchMatches} currentSearchMatchId={search.currentMatchId}
         searchActive={!!search.debouncedSearchQuery} renderFile={(file, { expanded, onExpand }) => {
           const path = getFilePath(file);
-          return <FileDiff expanded={expanded || search.searchExpandFile === path || byFile.counts.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
+          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || byFile.counts.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
             onViewed={value => setViewed(v => updatePaths(v, [path], value))} onCollapse={() => toggle(path)} />;
         }} /> : <p role="status" className="p-4">No changed files.</p>}</div>
     </div>

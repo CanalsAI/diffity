@@ -43,6 +43,7 @@ import {
 import {
   detectRemote as detectGitHubRemote,
   fetchDetails as fetchGitHubDetails,
+  getPublishedBlob,
   getPublishedReview,
   getReviewCommentCount,
   pushComments as pushGitHubComments,
@@ -480,7 +481,12 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendError(res, 403, 'This PR does not belong to this checkout');
             return;
           }
-          sendJson(res, await getPublishedReview(owner, repo, Number(number)));
+          const blob = url.searchParams.get('blob');
+          if (blob !== null && !/^[a-f0-9]{4,40}$/.test(blob)) {
+            sendError(res, 400, 'Invalid Git blob ID');
+            return;
+          }
+          sendJson(res, blob ? await getPublishedBlob(owner, repo, blob) : await getPublishedReview(owner, repo, Number(number)));
           return;
         }
 

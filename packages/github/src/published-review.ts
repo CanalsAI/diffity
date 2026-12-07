@@ -19,7 +19,7 @@ interface Review extends Entry { state: string; submittedAt: string | null }
 interface Reply extends Entry { diffHunk: string; state: 'PENDING' | 'SUBMITTED' }
 interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
 interface Anchors { path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean }
-interface Thread extends Anchors { id: string; comments: Page<Reply> }
+interface Thread extends Anchors { originalLine: number | null; subjectType: string; id: string; comments: Page<Reply> }
 export interface PublishedThread extends Partial<Anchors> {
   url: string;
   hunk?: string;
@@ -32,7 +32,7 @@ const replies = (after = '') => `comments(first:50${after}) { ${pageInfo} nodes 
 const fields = {
   comments: entry,
   reviews: entry + ' submittedAt state',
-  reviewThreads: 'id path line diffSide isOutdated isResolved ' + replies(),
+  reviewThreads: 'id path line originalLine subjectType diffSide isOutdated isResolved ' + replies(),
 };
 interface Connections { comments: Page<Entry>; reviews: Page<Review>; reviewThreads: Page<Thread> }
 interface Pull extends Connections {
@@ -82,7 +82,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     ...comments.map(c => ({ url: c.url, comments: [format(c)] })),
     ...reviews.filter(r => r.state !== 'PENDING' && r.body.trim()).map(r => ({ url: r.url, comments: [format(r, r.submittedAt ?? r.createdAt)] })),
   ];
-  for (const { id, comments, ...anchor } of threads) {
+  for (const { id, comments, originalLine, subjectType, ...anchor } of threads) {
     const entries = await collect(comments, async cursor => {
       const data = await query<{ node: { comments: Page<Reply> } }>(
         `query($id:ID!, $cursor:String!) { node(id:$id) { ... on PullRequestReviewThread { ${replies(', after:$cursor')} } } }`,
@@ -90,7 +90,9 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
       return data.node.comments;
     });
     const published = entries.filter(c => c.state === 'SUBMITTED');
-    if (entries[0]?.state === 'SUBMITTED') discussion.push({ ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
+    if (entries[0]?.state !== 'SUBMITTED') continue;
+    if (subjectType === 'LINE' && anchor.diffSide === 'LEFT' && !anchor.isOutdated) anchor.line ??= originalLine;
+    discussion.push({ ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
   }
   // The diff endpoint always serves the latest patch. Verify its anchors still belong to this revision.
   const current = await pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions);
@@ -101,4 +103,13 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     head: snapshot.headRefOid, base: snapshot.baseRefOid, patch,
     threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
 }
+export async function getPublishedBlob(owner: string, repo: string, oid: string): Promise<string[] | null> {
+  const query = `query($owner:String!, $repo:String!, $oid:String!) {
+    repository(owner:$owner,name:$repo) { object(expression:$oid) { ... on Blob { text isTruncated } } }
+  }`;
+  const response = await api('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
+  const blob = JSON.parse(response).data.repository?.object;
+  return blob?.text != null && !blob.isTruncated ? blob.text.split('\n') : null;
+}
+
 export type PublishedReview = Awaited<ReturnType<typeof getPublishedReview>>;

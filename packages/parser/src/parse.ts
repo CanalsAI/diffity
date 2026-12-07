@@ -80,7 +80,7 @@ function attachWordDiffs(hunk: DiffHunk): void {
   }
 }
 
-export function parseDiff(raw: string): ParsedDiff {
+export function parseDiff(raw: string, { includeBlobIds = false } = {}): ParsedDiff {
   const lines = raw.split('\n');
   const files: DiffFile[] = [];
   let currentFile: DiffFile | null = null;
@@ -114,6 +114,10 @@ export function parseDiff(raw: string): ParsedDiff {
     if (!currentFile) {
       i++;
       continue;
+    }
+
+    if (includeBlobIds && !currentHunk && line.startsWith('index ')) {
+      currentFile.oldBlob = /^index ([0-9a-f]+)\.\./.exec(line)?.[1];
     }
 
     const oldModeMatch = line.match(OLD_MODE_RE);
