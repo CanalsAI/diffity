@@ -326,11 +326,17 @@ export function DiffView(props: DiffViewProps) {
         scrollTargetRef.current = filePath;
         virtualizer.scrollToIndex(index, { align: 'start' });
       }
+      let requestedExpansion = false;
       const findThread = () => {
         const thread = scrollElementRef.current?.querySelector(selector);
-        if (!thread) {
-          const disclosure = `button[data-collapsed-threads~="${CSS.escape(threadId)}"]`;
-          scrollElementRef.current?.querySelector<HTMLButtonElement>(disclosure)?.click();
+        if (!thread && !requestedExpansion) {
+          const disclosure = scrollElementRef.current?.querySelector<HTMLButtonElement>(
+            `button[data-collapsed-threads~="${CSS.escape(threadId)}"]`,
+          );
+          if (disclosure) {
+            requestedExpansion = true;
+            disclosure.click();
+          }
         }
         return thread ?? null;
       };
