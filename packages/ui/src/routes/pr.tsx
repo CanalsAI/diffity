@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
 import { Link, useLocation, useRevalidator, useRouteError } from 'react-router';
-import { parseDiff, type DiffFile, type DiffHunk } from '@diffity/parser';
+import { parseDiff, type DiffFile, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
+import { PrThread as Thread } from '../components/comments/pr-thread';
 import type { Route } from './+types/pr';
 import { apiFetch } from '../lib/api';
 import { DiffViewport, type DiffViewHandle } from '../components/diff/diff-view';
+import { ChevronDownIcon } from '../components/icons/chevron-down-icon';
 import { GitHubIcon } from '../components/icons/github-icon';
 import { BranchBadge, DiffSummaryStats, ViewModeToggle } from '../components/layout/toolbar-controls';
 import { Sidebar } from '../components/layout/sidebar';
@@ -16,12 +18,13 @@ import { useDiffSearch } from '../hooks/use-diff-search';
 import { getViewMode, saveViewMode } from '../lib/view-mode';
 import { requestHostClose, shouldRequestHostClose } from '../lib/embedding';
 import { sortFilesByTree } from '../lib/file-tree';
-import { getAutoCollapsedPaths, getFilePath, type ViewMode } from '../lib/diff-utils';
+import { getAutoCollapsedPaths, getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
+import { placeThreads } from '../lib/pr-review';
 import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 import { PrDiffTheme, usePrDiffTokens } from '../hooks/use-pr-diff-tokens';
 
-import type { PublishedReview } from '@diffity/github';
+import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { useReviewHost } from '../hooks/use-review-host';
 import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { getTotalLineCount, LARGE_DIFF_LINE_THRESHOLD } from '../components/diff/file-block';
@@ -38,8 +41,8 @@ function checkoutUrl(search: string) {
   return '/diff?' + params;
 }
 
-function FileDiff({ file, prUrl, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
-  file: DiffFile; prUrl: string; mode: ViewMode; collapsed: boolean;
+function FileDiff({ file, prUrl, inline, fileThreads, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
+  file: DiffFile; prUrl: string; fileThreads?: PublishedThread[]; inline: Map<Line, PublishedThread[]>; mode: ViewMode; collapsed: boolean;
   expanded: boolean; onExpand: () => void;
   viewed: boolean; onViewed: (value: boolean) => void; onCollapse: () => void;
 }) {
@@ -48,10 +51,24 @@ function FileDiff({ file, prUrl, mode, collapsed, viewed, onViewed, onCollapse, 
   const large = totalLines >= LARGE_DIFF_LINE_THRESHOLD && !expanded;
   const tokens = usePrDiffTokens(file.hunks, collapsed || large ? null : path, prUrl, file.oldBlob);
   function renderHunk(hunk: DiffHunk) {
+    function after(line: Line) {
+      return inline.get(line)?.map(thread => {
+        const split = mode === 'split';
+        const background = getLineBg(line.type);
+        return <tr key={thread.url}>
+          {split && thread.diffSide !== 'LEFT' && <td colSpan={2} />}
+          <td colSpan={split ? 1 : 2} className={background + ' border-r border-border-muted'} />
+          <td colSpan={split ? 1 : 2} className={background + ' px-3 py-2 [&>article]:max-w-3xl'}>
+            <Thread thread={thread} />
+          </td>
+          {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
+        </tr>;
+      });
+    }
     return <tbody key={hunk.header}><HunkHeader hunk={hunk} />
-      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', {}) : hunk.lines.map((line, i) => {
-        return <DiffLine key={i} line={line}
-          syntaxTokens={tokens.get(line.type + '-' + (line.newLineNumber ?? line.oldLineNumber))} />;
+      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', {}, after) : hunk.lines.map((line, i) => {
+        return <Fragment key={i}><DiffLine line={line}
+          syntaxTokens={tokens.get(line.type + '-' + (line.newLineNumber ?? line.oldLineNumber))} />{after(line)}</Fragment>;
       })}
     </tbody>;
   }
@@ -62,6 +79,9 @@ function FileDiff({ file, prUrl, mode, collapsed, viewed, onViewed, onCollapse, 
       <label className="ml-auto flex items-center gap-1 font-sans text-xs"><input type="checkbox" checked={viewed}
         onChange={e => onViewed(e.target.checked)} /> Viewed</label>
     </h2>
+    {!collapsed && fileThreads && <div className="border-t border-border px-3 py-2 [&>article]:max-w-3xl">
+      {fileThreads.map(thread => <Thread key={thread.url} thread={thread} />)}
+    </div>}
     {!collapsed && (large ? <button onClick={onExpand} className="w-full p-4 text-sm text-accent">Load diff ({totalLines} lines)</button>
       : !file.hunks.length ? <p className="p-3 text-sm text-text-secondary">{file.isBinary ? 'Binary file' : file.status}</p>
       : <table className={'w-full border-collapse ' + (mode === 'split' ? 'table-fixed' : '')}>
@@ -97,6 +117,10 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
   }, [review.patch, revision]);
   const { files } = diff;
+  const { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
+  const [openedConversation, setOpenedConversation] = useState(false);
+  const [openedEarlier, setOpenedEarlier] = useState(false);
+  const conversationCount = conversation.length + earlier.length;
   const [active, setActive] = useState(files.length ? getFilePath(files[0]) : null);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   const [viewed, setViewed] = useState(() => {
@@ -111,7 +135,11 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   }, [viewedKey, revision, viewed]);
   const { theme, toggleTheme } = useTheme();
   const { autoCollapse } = useAutoCollapse();
-  const [collapsed, setCollapsed] = useState(() => autoCollapse ? getAutoCollapsedPaths(files) : new Set<string>());
+  const [collapsed, setCollapsed] = useState(() => {
+    const paths = autoCollapse ? getAutoCollapsedPaths(files) : new Set<string>();
+    for (const path of commentCounts.keys()) paths.delete(path);
+    return paths;
+  });
   const [mode, setMode] = useState(() => getViewMode(new URLSearchParams(searchParams).get('view')));
   const [help, setHelp] = useState(false);
   const search = useDiffSearch(diff, viewport, setCollapsed);
@@ -178,15 +206,33 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       </div>
     </header>
     {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent">View on GitHub</a></p>}
-    <div className="flex min-h-0 flex-1">
-      {!!files.length && <Sidebar files={files} activeFile={active} reviewedFiles={viewed} commentCountsByFile={new Map()}
-        onFileClick={navigate} onCommentedFileClick={navigate} onReviewedChangeMany={(paths, add) => setViewed(v => updatePaths(v, paths, add))} />}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{files.length ? <DiffViewport diff={diff} viewMode={mode} handle={viewport}
+    <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+      {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar files={files} activeFile={active} reviewedFiles={viewed} commentCountsByFile={commentCounts}
+        onFileClick={navigate} onReviewedChangeMany={(paths, add) => setViewed(v => updatePaths(v, paths, add))}
+        onCommentedFileClick={path => {
+          setActive(path);
+          setCollapsed(v => updatePaths(v, [path], false));
+          viewport.current?.scrollToThread(null, path);
+        }} /></div>}
+      {conversationCount > 0 && <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
+        <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg px-4 text-base font-semibold hover:bg-hover [&::-webkit-details-marker]:hidden">
+          <ChevronDownIcon className="size-5 shrink-0 -rotate-90 group-open/conversation:rotate-0" />
+          Conversation ({conversationCount})
+        </summary>
+        {openedConversation && <div className="space-y-2 px-4 pb-3">
+          {conversation.map(thread => <Thread key={thread.url} thread={thread} showHunk />)}
+          {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
+            <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
+            {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} showHunk />)}
+          </details>}
+        </div>}
+      </details>}
+      <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? <DiffViewport diff={diff} viewMode={mode} handle={viewport}
         positionKey={'diffity-position:pr:' + review.url} onRestoreOpenFile={path => setCollapsed(v => updatePaths(v, [path], false))} collapsedFiles={collapsed} onActiveFileChange={setActive}
         searchMatches={search.searchMatches} currentSearchMatchId={search.currentMatchId}
         searchActive={!!search.debouncedSearchQuery} renderFile={(file, { expanded, onExpand }) => {
           const path = getFilePath(file);
-          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path} onExpand={() => onExpand(path)} file={file} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
+          return <FileDiff prUrl={review.url} expanded={expanded || search.searchExpandFile === path || openInlineFiles.has(path)} onExpand={() => onExpand(path)} file={file} inline={inline} fileThreads={fileThreads.get(path)} mode={mode} collapsed={collapsed.has(path)} viewed={viewed.has(path)}
             onViewed={value => setViewed(v => updatePaths(v, [path], value))} onCollapse={() => toggle(path)} />;
         }} /> : <p role="status" className="p-4">No changed files.</p>}</div>
     </div>
