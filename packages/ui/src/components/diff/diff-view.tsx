@@ -94,6 +94,44 @@ export function DiffView(props: DiffViewProps) {
     pendingSelection, onPendingSelectionChange,
     searchMatches, currentSearchMatchId, searchActive, searchExpandFile,
   } = props;
+  return <DiffViewport {...{ diff, viewMode, collapsedFiles, onRestoreOpenFile, positionKey, onActiveFileChange,
+    scrollRef, handle, searchMatches, currentSearchMatchId, searchActive }} renderFile={(file, { highlighted, onHighlightEnd, expanded, onExpand }) => {
+    const filePath = getFilePath(file);
+    return <FileBlock
+      highlighted={highlighted}
+      onHighlightEnd={onHighlightEnd}
+      file={file}
+      viewMode={viewMode}
+      collapsed={collapsedFiles.has(filePath)}
+      onToggleCollapse={onToggleCollapse}
+      reviewed={reviewedFiles.has(filePath)}
+      onReviewedChange={onReviewedChange}
+      theme={theme}
+      baseRef={baseRef}
+      canRevert={canRevert}
+      onRevert={onRevert}
+      threads={threads}
+      commentsEnabled={commentsEnabled}
+      commentActions={commentActions}
+      onAddThread={onAddThread}
+      pendingSelection={pendingSelection}
+      onPendingSelectionChange={onPendingSelectionChange}
+      forceRenderLargeDiff={searchExpandFile === filePath}
+      largeDiffExpanded={expanded}
+      onExpandLargeDiff={onExpand}
+    />;
+  }} />;
+}
+
+type ViewportProps = Pick<DiffViewProps, 'diff' | 'viewMode' | 'collapsedFiles' | 'positionKey' |
+  'onActiveFileChange' | 'scrollRef' | 'handle' | 'searchMatches' | 'currentSearchMatchId' | 'searchActive'> & {
+  onRestoreOpenFile?: (path: string) => void;
+  renderFile: (file: ReviewDiff['files'][number], options: { highlighted: boolean; onHighlightEnd: () => void;
+    expanded: boolean; onExpand: (path: string) => void }) => React.ReactNode;
+};
+
+export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile, positionKey, onActiveFileChange,
+  scrollRef, handle, searchMatches, currentSearchMatchId, searchActive, renderFile }: ViewportProps) {
   const scrollElementRef = useRef<HTMLElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
   const [expandedLargeDiffs, setExpandedLargeDiffs] = useState<Set<string>>(new Set());
@@ -229,7 +267,7 @@ export function DiffView(props: DiffViewProps) {
     const unchanged = exact && exact.revision === diff.revision ? exact : undefined;
     const expand = unchanged?.largeDiffExpanded === true;
     if (expand) {
-      onRestoreOpenFile(path);
+      onRestoreOpenFile?.(path);
       handleExpandLargeDiff(path);
     }
     let finishFrame = 0;
@@ -411,33 +449,12 @@ export function DiffView(props: DiffViewProps) {
               data-index={virtualItem.index}
               ref={virtualizer.measureElement}
             >
-              <FileBlock
-                highlighted={highlightedFile === filePath}
-                onHighlightEnd={() => {
-                  if (highlightedFile === filePath) {
-                    setHighlightedFile(null);
-                  }
-                }}
-                file={file}
-                viewMode={viewMode}
-                collapsed={collapsedFiles.has(filePath)}
-                onToggleCollapse={onToggleCollapse}
-                reviewed={reviewedFiles.has(filePath)}
-                onReviewedChange={onReviewedChange}
-                theme={theme}
-                baseRef={baseRef}
-                canRevert={canRevert}
-                onRevert={onRevert}
-                threads={threads}
-                commentsEnabled={commentsEnabled}
-                commentActions={commentActions}
-                onAddThread={onAddThread}
-                pendingSelection={pendingSelection}
-                onPendingSelectionChange={onPendingSelectionChange}
-                forceRenderLargeDiff={searchExpandFile === filePath}
-                largeDiffExpanded={expandedLargeDiffs.has(filePath)}
-                onExpandLargeDiff={handleExpandLargeDiff}
-              />
+              {renderFile(file, {
+                highlighted: highlightedFile === filePath,
+                onHighlightEnd: () => { if (highlightedFile === filePath) setHighlightedFile(null); },
+                expanded: expandedLargeDiffs.has(filePath),
+                onExpand: handleExpandLargeDiff,
+              })}
             </div>
           );
         })}
