@@ -1,4 +1,4 @@
-import type { DiffFile, DiffLine } from '@diffity/parser';
+import type { DiffFile, DiffHunk, DiffLine } from '@diffity/parser';
 import type { CommentSide } from '../components/comments/types';
 import { getFilePath } from './diff-utils';
 
@@ -44,4 +44,15 @@ export function placeThreads(files: DiffFile[], threads: PublishedThread[]) {
     }
   }
   return { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier };
+}
+
+export function selectedLines(file: DiffFile, hunk: DiffHunk, side: CommentSide, a: number, b: number) {
+  const start = Math.min(a, b);
+  const end = Math.max(a, b);
+  const lines = hunk.lines.filter(line => {
+    const n = lineNumber(line, side);
+    return n !== null && n >= start && n <= end;
+  });
+  return { path: getFilePath(file), file: side === 'old' ? file.oldPath : file.newPath, side, start, end,
+    snippet: lines.map(line => line.content).join('\n') };
 }

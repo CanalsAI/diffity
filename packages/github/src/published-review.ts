@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-async function api(...args: string[]) {
+export async function publishedApi(...args: string[]) {
   const { stdout } = await run('gh', ['api', '--hostname', 'github.com', ...args], {
     timeout: 45_000, maxBuffer: 32 * 1024 * 1024,
   });
@@ -14,25 +14,27 @@ interface Entry {
   author: { login: string } | null;
   body: string;
   createdAt: string;
+  viewerDidAuthor?: boolean;
 }
 interface Review extends Entry { state: string; submittedAt: string | null }
 interface Reply extends Entry { diffHunk: string; state: 'PENDING' | 'SUBMITTED' }
 interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
-interface Anchors { subjectType: 'FILE' | 'LINE'; path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean }
+interface Anchors { subjectType: 'FILE' | 'LINE'; path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean; viewerCanReply: boolean; viewerCanResolve: boolean }
 interface Thread extends Anchors { originalLine: number | null; id: string; comments: Page<Reply> }
 export interface PublishedThread extends Partial<Anchors> {
   url: string;
+  id?: string;
   hunk?: string;
-  comments: { author: string | null; body: string; at: string }[];
+  comments: { author: string | null; body: string; at: string; own?: boolean }[];
 }
 
 const pageInfo = 'pageInfo { hasNextPage endCursor }';
-const entry = 'url author { login } body createdAt';
+const entry = 'url author { login } body createdAt viewerDidAuthor';
 const replies = (after = '') => `comments(first:50${after}) { ${pageInfo} nodes { ${entry} diffHunk state } }`;
 const fields = {
   comments: entry,
   reviews: entry + ' submittedAt state',
-  reviewThreads: 'id path line originalLine subjectType diffSide isOutdated isResolved ' + replies(),
+  reviewThreads: 'id path line originalLine subjectType diffSide isOutdated isResolved viewerCanReply viewerCanResolve ' + replies(),
 };
 interface Connections { comments: Page<Entry>; reviews: Page<Review>; reviewThreads: Page<Thread> }
 interface Pull extends Connections {
@@ -52,7 +54,7 @@ async function collect<T>(page: Page<T>, next: (cursor: string) => Promise<Page<
   return result;
 }
 
-export async function getPublishedReview(owner: string, repo: string, number: number, read = api) {
+export async function getPublishedReview(owner: string, repo: string, number: number, read = publishedApi) {
   async function query<T>(query: string, variables: string[]): Promise<T> {
     return JSON.parse(await read('graphql', '-f', 'query=' + query, ...variables)).data;
   }
@@ -77,7 +79,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     read('-H', 'Accept: application/vnd.github.diff', endpoint),
     all('comments', snapshot.comments), all('reviews', snapshot.reviews), all('reviewThreads', snapshot.reviewThreads),
   ]);
-  const format = (c: Entry, at = c.createdAt) => ({ author: c.author?.login ?? null, body: c.body, at });
+  const format = (c: Entry, at = c.createdAt) => ({ author: c.author?.login ?? null, body: c.body, own: c.viewerDidAuthor, at });
   const discussion: PublishedThread[] = [
     ...comments.map(c => ({ url: c.url, comments: [format(c)] })),
     ...reviews.filter(r => r.state !== 'PENDING' && r.body.trim()).map(r => ({ url: r.url, comments: [format(r, r.submittedAt ?? r.createdAt)] })),
@@ -92,7 +94,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     const published = entries.filter(c => c.state === 'SUBMITTED');
     if (entries[0]?.state !== 'SUBMITTED') continue;
     if (anchor.subjectType === 'LINE' && anchor.diffSide === 'LEFT' && !anchor.isOutdated) anchor.line ??= originalLine;
-    discussion.push({ ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
+    discussion.push({ id, ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
   }
   // The diff endpoint always serves the latest patch. Verify its anchors still belong to this revision.
   const current = await pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions);
@@ -107,7 +109,7 @@ export async function getPublishedBlob(owner: string, repo: string, oid: string)
   const query = `query($owner:String!, $repo:String!, $oid:String!) {
     repository(owner:$owner,name:$repo) { object(expression:$oid) { ... on Blob { text isTruncated } } }
   }`;
-  const response = await api('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
+  const response = await publishedApi('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
   const blob = JSON.parse(response).data.repository?.object;
   return blob?.text != null && !blob.isTruncated ? blob.text.split('\n') : null;
 }

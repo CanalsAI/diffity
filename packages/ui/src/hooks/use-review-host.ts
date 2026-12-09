@@ -1,15 +1,21 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 
+export function reviewHost() {
+  if (window.parent === window || !/^\d+--/.test(location.hostname)) return null;
+  const host = new URL(location.origin);
+  host.hostname = host.hostname.replace(/^\d+(?=--)/, 'diff-viewer');
+  if (!document.referrer || new URL(document.referrer).origin !== host.origin) return null;
+  return host;
+}
+
 export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void) {
   const [hidden, setHidden] = useState(false);
   const resume = useEffectEvent(refresh);
   const freeze = useEffectEvent(pause);
 
   useEffect(() => {
-    if (window.parent === window || !/^\d+--/.test(location.hostname)) return;
-    const host = new URL(location.origin);
-    host.hostname = host.hostname.replace(/^\d+(?=--)/, 'diff-viewer');
-    if (!document.referrer || new URL(document.referrer).origin !== host.origin) return;
+    const host = reviewHost();
+    if (!host) return;
 
     let disposed = false;
     const send = (kind: string, detail = {}) => {

@@ -1,0 +1,55 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { PublishedReview } from '@diffity/github';
+import { parseDiff } from '@diffity/parser';
+import { agentMessage, sendAgent } from '../src/lib/pr-agent';
+import { selectedLines } from '../src/lib/pr-review';
+
+const review: PublishedReview = {
+  url: 'https://github.com/org/repo/pull/1', title: 'Feature', branch: 'feature', fileCount: 1,
+  base: 'b', head: 'a', patch: '', threads: [],
+};
+afterEach(() => vi.unstubAllGlobals());
+
+it('includes the entire quoted conversation and requests a private response', () => {
+  const thread = { url: review.url + '#discussion_r100', hunk: '-foo', comments: [
+    { author: 'Ben', body: 'Change foo', at: '' }, { author: 'Sam', body: 'Keep foo instead', at: '' },
+  ] };
+  const message = agentMessage(review, thread, 'Explain the options');
+  const context = JSON.parse(message.slice(message.indexOf('{')));
+
+  expect(message).toContain('Explain the options');
+  expect(message).toContain('Do not post, reply, resolve');
+  expect(context).toMatchObject({ pr: review.url, reviewedCommit: review.head, thread: thread.url, snippet: '-foo',
+    conversation: [{ author: 'Ben', body: 'Change foo' }, { author: 'Sam', body: 'Keep foo instead' }] });
+});
+
+it('captures a reversed selection on the original side of a renamed file', () => {
+  const [file] = parseDiff('diff --git a/old b/new\nrename from old\nrename to new\n@@ -3,2 +8,2 @@\n-old\n+new\n shared').files;
+  expect(selectedLines(file, file.hunks[0], 'old', 4, 3)).toEqual({
+    file: 'old', path: 'new', side: 'old', start: 3, end: 4, snippet: 'old\nshared',
+  });
+});
+
+it('accepts only a matching receipt from the same workspace host', async () => {
+  const host = 'https://diff-viewer--one.example.com';
+  const parent = { postMessage: vi.fn() };
+  const browser = Object.assign(new EventTarget(), { parent, setTimeout, clearTimeout });
+  vi.stubGlobal('window', browser);
+  vi.stubGlobal('document', { referrer: host + '/review' });
+  vi.stubGlobal('location', new URL('https://1234--one.example.com/pr?workspaceAgent=1'));
+  const send = sendAgent(review, 'Private instructions');
+  const [[request, origin]] = parent.postMessage.mock.calls;
+  const data = { source: 'diffity-host', kind: 'pr-agent-result', requestId: request.requestId, status: 'sent' };
+  function receipt(origin: string, id: string, status: string) {
+    const event = Object.assign(new Event('message'), { source: parent, origin, data: { ...data, requestId: id, status } });
+    browser.dispatchEvent(event);
+  }
+
+  receipt('https://other.example.com', data.requestId, 'error');
+  receipt(host, 'old', 'error');
+  receipt(host, data.requestId, 'queued');
+
+  expect(origin).toBe(host);
+  expect(request).toMatchObject({ kind: 'pr-agent-request', pr: review.url, head: review.head, message: 'Private instructions' });
+  await expect(send).resolves.toBe('queued');
+});

@@ -1,4 +1,7 @@
-import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
+import { CommentDraftProvider } from '../components/comments/comment-drafts';
+import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
+import type { CommentSide } from '../components/comments/types';
+import { Fragment, useEffect, useMemo, useState, useRef, useContext } from 'react';
 import { Link, useLocation, useRevalidator, useRouteError } from 'react-router';
 import { parseDiff, type DiffFile, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
 import { PrThread as Thread } from '../components/comments/pr-thread';
@@ -19,7 +22,7 @@ import { getViewMode, saveViewMode } from '../lib/view-mode';
 import { requestHostClose, shouldRequestHostClose } from '../lib/embedding';
 import { sortFilesByTree } from '../lib/file-tree';
 import { getAutoCollapsedPaths, getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
-import { placeThreads } from '../lib/pr-review';
+import { lineNumber, selectedLines, placeThreads } from '../lib/pr-review';
 import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 import { PrDiffTheme, usePrDiffTokens } from '../hooks/use-pr-diff-tokens';
@@ -35,11 +38,15 @@ export function clientLoader({ request }: Route.ClientLoaderArgs) {
   return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal: request.signal });
 }
 
-function checkoutUrl(search: string) {
-  const params = new URLSearchParams(search);
+function BackToCheckout() {
+  const params = new URLSearchParams(useLocation().search);
+  if (params.get('publishedReview') === '1') return null;
   params.delete('pr');
-  return '/diff?' + params;
+  return <Link className="mr-3 text-accent hover:underline" to={'/diff?' + params}>Back to checkout</Link>;
 }
+
+type Selection = { hunk: DiffHunk; side: CommentSide; from: number; to: number; dragging: boolean };
+type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt };
 
 function FileDiff({ file, prUrl, inline, fileThreads, mode, collapsed, viewed, onViewed, onCollapse, expanded, onExpand }: {
   file: DiffFile; prUrl: string; fileThreads?: PublishedThread[]; inline: Map<Line, PublishedThread[]>; mode: ViewMode; collapsed: boolean;
@@ -47,12 +54,38 @@ function FileDiff({ file, prUrl, inline, fileThreads, mode, collapsed, viewed, o
   viewed: boolean; onViewed: (value: boolean) => void; onCollapse: () => void;
 }) {
   const path = getFilePath(file);
+  const review = useContext(ReviewContext)!;
+  const storageKey = JSON.stringify(['pr-line-notes', review.url, review.base, review.head, path]);
+  const [notes, setNotes] = useState<LineReceipt[]>(() => {
+    try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'); } catch { return []; }
+  });
+  const [selection, select] = useState<Selection | null>(null);
   const totalLines = getTotalLineCount(file);
   const large = totalLines >= LARGE_DIFF_LINE_THRESHOLD && !expanded;
   const tokens = usePrDiffTokens(file.hunks, collapsed || large ? null : path, prUrl, file.oldBlob);
+  useEffect(() => {
+    if (!selection?.dragging) return;
+    const finish = () => select(s => s && { ...s, dragging: false });
+    window.addEventListener('mouseup', finish);
+    return () => window.removeEventListener('mouseup', finish);
+  }, [selection?.dragging]);
   function renderHunk(hunk: DiffHunk) {
+    const inRange = (n: number, side: CommentSide) => selection?.hunk === hunk && side === selection.side &&
+      n >= Math.min(selection.from, selection.to) && n <= Math.max(selection.from, selection.to);
+    const handlers = {
+      isLineSelected: inRange,
+      onLineMouseDown: (n: number, side: CommentSide) => select({ hunk, side, from: n, to: n, dragging: true }),
+      onLineMouseEnter: (n: number, side: CommentSide) => select(s => s?.dragging && s.hunk === hunk && s.side === side ? { ...s, to: n } : s),
+      onCommentClick: (n: number, side: CommentSide) => select({ hunk, side, from: n, to: n, dragging: false }),
+    };
     function after(line: Line) {
-      return inline.get(line)?.map(thread => {
+      const compose = selection && !selection.dragging && selection.hunk === hunk &&
+        lineNumber(line, selection.side) === Math.max(selection.from, selection.to);
+      const anchor = compose ? selectedLines(file, hunk, selection.side, selection.from, selection.to) : null;
+      const receipts = notes.filter(({anchor}) => lineNumber(line, anchor.side) === anchor.end);
+      const threads = inline.get(line);
+      if (!anchor && !receipts.length && !threads) return null;
+      return <Fragment key={line.oldLineNumber + ':' + line.newLineNumber}>{threads?.map(thread => {
         const split = mode === 'split';
         const background = getLineBg(line.type);
         return <tr key={thread.url}>
@@ -63,11 +96,32 @@ function FileDiff({ file, prUrl, inline, fileThreads, mode, collapsed, viewed, o
           </td>
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
-      });
+      })}
+        {receipts.map(({note, anchor}) => <tr key={note.id}>
+          {mode === 'split' && anchor.side === 'new' && <td colSpan={2} />}
+          <td colSpan={mode === 'split' ? 2 : 4} className="px-4 py-2"><PrivateReceipt note={note} /></td>
+          {mode === 'split' && anchor.side === 'old' && <td colSpan={2} />}
+        </tr>)}
+        {anchor && <tr>{mode === 'split' && anchor.side === 'new' && <td colSpan={2} />}
+          <td colSpan={mode === 'split' ? 2 : 4} className="bg-bg-secondary px-4 py-2">
+            <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} onCancel={() => select(current => current === selection ? null : current)}
+              onSent={note => {
+                let previous = notes;
+                try { previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? notes; } catch {}
+                const updated = [...previous, { anchor, note }];
+                try { sessionStorage.setItem(storageKey, JSON.stringify(updated)); } catch {}
+                setNotes(updated);
+                select(current => current === selection ? null : current);
+              }} /></td>
+          {mode === 'split' && anchor.side === 'old' && <td colSpan={2} />}
+        </tr>}
+      </Fragment>;
     }
     return <tbody key={hunk.header}><HunkHeader hunk={hunk} />
-      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', {}, after) : hunk.lines.map((line, i) => {
-        return <Fragment key={i}><DiffLine line={line}
+      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', handlers, after) : hunk.lines.map((line, i) => {
+        const num = selection && lineNumber(line, selection.side);
+        return <Fragment key={i}><DiffLine line={line} selectBothSides selectedSide={selection?.side}
+          isSelected={num != null && !!selection && inRange(num, selection.side)} {...handlers}
           syntaxTokens={tokens.get(line.type + '-' + (line.newLineNumber ?? line.oldLineNumber))} />{after(line)}</Fragment>;
       })}
     </tbody>;
@@ -183,7 +237,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       }
     },
   });
-  return <PrDiffTheme.Provider value={theme}><div className="flex h-screen flex-col bg-bg text-text">
+  return <CommentDraftProvider><ReviewContext.Provider value={review}><PrDiffTheme.Provider value={theme}><div className="flex h-screen flex-col bg-bg text-text">
     <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">
       <div className="flex min-w-0 max-w-full items-center gap-2.5">
         <h1 className="min-w-0">
@@ -197,7 +251,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         <BranchBadge branch={review.branch} />
       </div>
       <DiffSummaryStats diff={diff} />
-      <Link className="text-accent hover:underline" to={checkoutUrl(searchParams)}>Back to checkout</Link>
+      <BackToCheckout />
       <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
         <DiffSearchBar query={search.searchQuery} onQueryChange={search.setSearchQuery} matchCount={search.searchMatches.length}
           currentIndex={search.searchIndex} onNext={search.goToNextMatch} onPrev={search.goToPrevMatch} />
@@ -214,19 +268,20 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
           setCollapsed(v => updatePaths(v, [path], false));
           viewport.current?.scrollToThread(null, path);
         }} /></div>}
-      {conversationCount > 0 && <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
+      <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
         <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg px-4 text-base font-semibold hover:bg-hover [&::-webkit-details-marker]:hidden">
           <ChevronDownIcon className="size-5 shrink-0 -rotate-90 group-open/conversation:rotate-0" />
           Conversation ({conversationCount})
         </summary>
         {openedConversation && <div className="space-y-2 px-4 pb-3">
+          <PrActions />
           {conversation.map(thread => <Thread key={thread.url} thread={thread} showHunk />)}
           {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
             <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
             {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} showHunk />)}
           </details>}
         </div>}
-      </details>}
+      </details>
       <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? <DiffViewport diff={diff} viewMode={mode} handle={viewport}
         positionKey={'diffity-position:pr:' + review.url} onRestoreOpenFile={path => setCollapsed(v => updatePaths(v, [path], false))} collapsedFiles={collapsed} onActiveFileChange={setActive}
         searchMatches={search.searchMatches} currentSearchMatchId={search.currentMatchId}
@@ -237,13 +292,13 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         }} /> : <p role="status" className="p-4">No changed files.</p>}</div>
     </div>
     {help && <ShortcutModal onClose={() => setHelp(false)} />}
-  </div></PrDiffTheme.Provider>;
+  </div></PrDiffTheme.Provider></ReviewContext.Provider></CommentDraftProvider>;
 }
 
 export function ErrorBoundary() {
   const error = useRouteError();
   return <main className="p-6 text-text"><h1>Couldn’t load the pull request</h1>
     <p>{error instanceof Error ? error.message : 'Check your workspace GitHub access and try again.'}</p>
-    <Link className="mr-3 text-accent" to={checkoutUrl(useLocation().search)}>Back to checkout</Link>
+    <BackToCheckout />
     <button className="mt-3 text-accent" onClick={() => location.reload()}>Try again</button></main>;
 }

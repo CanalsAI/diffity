@@ -3,3 +3,4 @@ export { detectRemote, fetchDetails, getReviewCommentCount, isCliInstalled, isAu
 export { getFiles, getComments, getCommentCount, pushComments, pullComments } from './pr.js';
 export { isGitHubPrUrl, parseGitHubPrUrl, checkoutPr, getPrBaseRef } from './pr-url.js';
 export { getPublishedBlob, getPublishedReview, type PublishedReview, type PublishedThread } from './published-review.js';
+export { writePublishedReview, type PublishedAction } from './published-actions.js';
