@@ -1,0 +1,117 @@
+import { createContext, useContext, useState } from 'react';
+import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useRevalidator } from 'react-router';
+import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
+import { apiFetch } from '../../lib/api';
+import { agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
+import { reviewHost } from '../../hooks/use-review-host';
+import { CommentBubble } from './comment-bubble';
+import { DEFAULT_AUTHOR, type Comment } from './types';
+import { useCommentDraftState } from './comment-drafts';
+
+export const ReviewContext = createContext<PublishedReview | null>(null);
+const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
+const primary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
+type Mode = 'agent' | 'github' | null;
+export interface Receipt extends Comment { status: 'sent' | 'queued' }
+
+export function PrivateReceipt({ note }: { note: Receipt }) {
+  const host = reviewHost();
+  return <div role="status" className="rounded-lg bg-bg-tertiary">
+    <CommentBubble comment={note} />
+    <p className="px-4 pb-2 text-xs text-text-secondary">{note.status === 'sent' ? 'Sent to workspace agent' : 'Queued for workspace agent'}
+      {host && <button className="ml-2 text-accent" onClick={() =>
+        window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>}</p>
+  </div>;
+}
+
+export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }: {
+  thread?: PublishedThread; lines?: Lines; quote?: string | null; clearQuote?: () => void;
+  onSent?: (note: Receipt) => void; onCancel?: () => void;
+}) {
+  const review = useContext(ReviewContext)!;
+  const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
+  const key = JSON.stringify(['review-action', review.url, review.base, review.head, thread?.url ?? lines ?? 'general']);
+  const initialMode = lines ? (agent ? 'agent' : 'github') : null;
+  const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
+  const [draft, setDraft] = useCommentDraftState(key + ':draft', '');
+  const [sent, setSent] = useState<Receipt | null>(() => {
+    try { return JSON.parse(sessionStorage.getItem(key) ?? 'null'); } catch { return null; }
+  });
+  const client = useQueryClient();
+  const { revalidate } = useRevalidator();
+  const [publicStatus, setPublicStatus] = useState('');
+  const mutationKey = ['published-action', key];
+  const pending = useIsMutating({ mutationKey }) > 0;
+  const mutation = useMutation({
+    mutationKey, retry: false,
+    mutationFn: async (kind: 'agent' | 'github' | 'resolve') => {
+      if (kind === 'agent') {
+        const text = draft.trim() || defaultRequest;
+        const status = await sendAgent(review, agentMessage(review, (thread ?? lines)!, text));
+        const note = { id: crypto.randomUUID(), author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString(), status };
+        if (thread) { try { sessionStorage.setItem(key, JSON.stringify(note)); } catch {} }
+        setSent(note);
+        onSent?.(note);
+      } else {
+        const body = (quote ?? draft).trim();
+        let action: PublishedAction;
+        if (kind === 'resolve') action = { kind, thread: thread!.id! };
+        else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
+        else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
+        else action = { kind: 'comment', body };
+        await apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
+          body: JSON.stringify({ head: review.head, base: review.base, action }),
+        });
+        setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
+        clearQuote?.();
+        if (lines) onCancel?.();
+        void revalidate();
+      }
+      setDraft('');
+      setMode(initialMode);
+    },
+  });
+  function submit(kind: 'agent' | 'github' | 'resolve') {
+    if (!client.isMutating({ mutationKey })) mutation.mutate(kind);
+  }
+  const current = quote != null ? 'github' : mode;
+  const reply = thread ? 'Reply on GitHub' : 'Post to GitHub';
+  function cancel() {
+    clearQuote?.();
+    setMode(initialMode);
+    setDraft('');
+    onCancel?.();
+  }
+  return <fieldset disabled={pending} className="min-w-0 space-y-2">
+    {sent && thread && <PrivateReceipt note={sent} />}
+    {current && <label className="block text-xs font-medium">{current === 'agent' ? 'Private instructions for your workspace agent' : thread && !thread.id ? 'Reply in the PR conversation on GitHub' : reply}
+      <textarea autoFocus aria-label={current === 'agent' ? 'Instructions for workspace agent' : reply} rows={3} maxLength={65536}
+        value={quote ?? draft} onChange={e => { setDraft(e.target.value); clearQuote?.(); setMode(current); }}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            if ((quote ?? draft).trim() || (current === 'agent' && thread)) submit(current);
+          }
+        }} className="mt-1 block w-full rounded border border-border bg-bg p-2 text-sm font-normal" />
+    </label>}
+    <div className="flex flex-wrap gap-2">
+      {current ? <>
+        <button className={primary} disabled={!(quote ?? draft).trim() && !(current === 'agent' && thread)}
+          onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
+        {lines && agent && !draft.trim() && <button className={secondary} onClick={() => setMode(current === 'agent' ? 'github' : 'agent')}>{current === 'agent' ? 'Write on GitHub instead' : 'Ask agent privately'}</button>}
+        <button className={secondary} onClick={cancel}>Cancel</button>
+      </> : <>
+        {thread && agent && !thread.comments[0]?.own && !sent && !thread.isResolved && <>
+          <button className={primary} onClick={() => submit('agent')}>Address with agent</button>
+          <button className={secondary} onClick={() => setMode('agent')}>Add instructions</button></>}
+        {(!thread?.id || thread.viewerCanReply) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
+        {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
+      </>}
+    </div>
+    {pending && <p role="status" className="text-xs">Sending…</p>}
+    {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
+    {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
+  </fieldset>;
+}

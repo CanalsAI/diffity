@@ -1,3 +1,5 @@
+import { QuoteReplyMenu } from './quote-reply-menu';
+import { PrActions } from './pr-actions';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -61,6 +63,7 @@ function OriginalHunk({ path, patch }: { path: string; patch: string }) {
 }
 
 export function PrThread({ thread, showHunk }: { thread: PublishedThread; showHunk?: boolean }) {
+  const [quote, setQuote] = useState<string | null>(null);
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
@@ -91,10 +94,13 @@ export function PrThread({ thread, showHunk }: { thread: PublishedThread; showHu
           <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-bg-secondary text-xs font-semibold">{isBugbot(c.author) ? <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z" /></svg> : c.author?.[0]?.toUpperCase() || '?'}</span>
           <strong>{isBugbot(c.author) ? 'cursor[bot]' : c.author || 'Deleted user'}</strong>
           <time dateTime={c.at} title={new Date(c.at).toLocaleString()} className="text-xs text-text-muted">{formatRelativeTime(c.at)}</time>
+          {(!thread.id || thread.viewerCanReply) && <QuoteReplyMenu body={c.body} onQuote={text =>
+            setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')} />}
         </header>
         <CommentBody url={thread.url} body={isBugbot(c.author) ? c.body.replace(bugbotFooter, '') : c.body} />
       </div>)}
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
+        <div className="w-full"><PrActions thread={thread} quote={quote} clearQuote={() => setQuote(null)} /></div>
         <a href={thread.url} target="_blank" rel="noreferrer" className="ml-auto text-xs text-accent hover:underline">View on GitHub</a>
       </footer></>}
     </details>

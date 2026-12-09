@@ -7,8 +7,8 @@ import { MarkdownContent } from '../layout/markdown-content';
 
 interface CommentBubbleProps {
   comment: Comment;
-  onEdit: (body: string) => void;
-  onDelete: () => void;
+  onEdit?: (body: string) => void;
+  onDelete?: () => void;
 }
 
 export function formatRelativeTime(dateStr: string): string {
@@ -78,7 +78,7 @@ export function CommentBubble(props: CommentBubbleProps) {
       setEditDraft(null);
       return;
     }
-    onEdit(trimmed);
+    onEdit?.(trimmed);
     setEditDraft(null);
   };
 
@@ -108,7 +108,7 @@ export function CommentBubble(props: CommentBubbleProps) {
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-medium">bot</span>
           )}
           <span className="text-[11px] text-text-muted">{formatRelativeTime(comment.createdAt)}</span>
-          {!isEditing && (
+          {!isEditing && onEdit && onDelete && (
             <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
               <button
                 onClick={() => {
