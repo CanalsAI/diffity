@@ -1,13 +1,11 @@
 import { useRef, useState, useCallback, useImperativeHandle, useEffect, useEffectEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ReviewDiff } from '../../lib/api';
-import { FileBlock, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
+import { type FileFrameProps, LARGE_DIFF_LINE_THRESHOLD } from './file-block';
 import { useSearchHighlight } from '../../hooks/use-search-highlight';
 import { type ViewMode, getFilePath } from '../../lib/diff-utils';
 import { readPosition, savePosition, type ReviewPosition } from '../../lib/review-position';
 import type { SearchMatch } from '../../lib/diff-search';
-import type { CommentThread, LineSelection } from '../comments/types';
-import type { CommentActions } from '../../hooks/use-comment-actions';
 
 function flashThreadElement(element: Element) {
   element.dispatchEvent(new CustomEvent('diffity:focus-thread', { bubbles: false }));
@@ -50,18 +48,11 @@ interface DiffViewProps {
   positionKey?: string;
   reviewedFiles: Set<string>;
   onReviewedChange: (path: string, reviewed: boolean) => void;
-  onActiveFileChange?: (path: string) => void;
+  activeFile: string | null;
+  onActiveFileChange: (path: string) => void;
   scrollRef?: React.RefCallback<HTMLElement>;
   handle?: React.Ref<DiffViewHandle>;
-  baseRef?: string;
-  canRevert?: boolean;
-  onRevert?: () => void;
-  threads: CommentThread[];
-  commentsEnabled: boolean;
-  commentActions: CommentActions;
-  onAddThread: CommentActions['addThread'];
-  pendingSelection: LineSelection | null;
-  onPendingSelectionChange: (selection: LineSelection | null) => void;
+  renderFile: (props: FileFrameProps) => React.ReactNode;
   searchMatches: SearchMatch[];
   currentSearchMatchId: string | null;
   searchActive: boolean;
@@ -85,53 +76,11 @@ function estimateFileHeight(file: { hunks: { lines: { length: number } }[]; isBi
   return FILE_HEADER_HEIGHT + lineCount * LINE_HEIGHT + file.hunks.length * HUNK_HEADER_HEIGHT + FILE_BLOCK_PADDING;
 }
 
-export function DiffView(props: DiffViewProps) {
-  const {
-    diff, viewMode, theme, collapsedFiles, onToggleCollapse, onRestoreOpenFile, positionKey,
-    reviewedFiles, onReviewedChange, onActiveFileChange, scrollRef,
-    handle, baseRef, canRevert, onRevert,
-    threads, commentsEnabled, commentActions, onAddThread,
-    pendingSelection, onPendingSelectionChange,
-    searchMatches, currentSearchMatchId, searchActive, searchExpandFile,
-  } = props;
-  return <DiffViewport {...{ diff, viewMode, collapsedFiles, onRestoreOpenFile, positionKey, onActiveFileChange,
-    scrollRef, handle, searchMatches, currentSearchMatchId, searchActive }} renderFile={(file, { highlighted, onHighlightEnd, expanded, onExpand }) => {
-    const filePath = getFilePath(file);
-    return <FileBlock
-      highlighted={highlighted}
-      onHighlightEnd={onHighlightEnd}
-      file={file}
-      viewMode={viewMode}
-      collapsed={collapsedFiles.has(filePath)}
-      onToggleCollapse={onToggleCollapse}
-      reviewed={reviewedFiles.has(filePath)}
-      onReviewedChange={onReviewedChange}
-      theme={theme}
-      baseRef={baseRef}
-      canRevert={canRevert}
-      onRevert={onRevert}
-      threads={threads}
-      commentsEnabled={commentsEnabled}
-      commentActions={commentActions}
-      onAddThread={onAddThread}
-      pendingSelection={pendingSelection}
-      onPendingSelectionChange={onPendingSelectionChange}
-      forceRenderLargeDiff={searchExpandFile === filePath}
-      largeDiffExpanded={expanded}
-      onExpandLargeDiff={onExpand}
-    />;
-  }} />;
-}
-
-type ViewportProps = Pick<DiffViewProps, 'diff' | 'viewMode' | 'collapsedFiles' | 'positionKey' |
-  'onActiveFileChange' | 'scrollRef' | 'handle' | 'searchMatches' | 'currentSearchMatchId' | 'searchActive'> & {
-  onRestoreOpenFile?: (path: string) => void;
-  renderFile: (file: ReviewDiff['files'][number], options: { highlighted: boolean; onHighlightEnd: () => void;
-    expanded: boolean; onExpand: (path: string) => void }) => React.ReactNode;
-};
-
-export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile, positionKey, onActiveFileChange,
-  scrollRef, handle, searchMatches, currentSearchMatchId, searchActive, renderFile }: ViewportProps) {
+export function DiffView({
+  diff, viewMode, theme, collapsedFiles, onToggleCollapse, onRestoreOpenFile, positionKey,
+  reviewedFiles, onReviewedChange, activeFile, onActiveFileChange, scrollRef, handle, renderFile,
+  searchMatches, currentSearchMatchId, searchActive, searchExpandFile,
+}: DiffViewProps) {
   const scrollElementRef = useRef<HTMLElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
   const [expandedLargeDiffs, setExpandedLargeDiffs] = useState<Set<string>>(new Set());
@@ -154,7 +103,6 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
     overscan: VIRTUALIZER_OVERSCAN,
   });
 
-  const scrollTargetRef = useRef<string | null>(null);
   const restoringPosition = useRef(false);
   const lastRestoredPositionKey = useRef<string | undefined>(undefined);
   const positionRevision = useRef(0);
@@ -255,7 +203,6 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
   } = {}) => {
     const index = diff.files.findIndex(file => getFilePath(file) === path);
     if (index < 0) return;
-    scrollTargetRef.current = path;
     if (highlight) setHighlightedFile(path);
     virtualizer.scrollToIndex(index, { align: 'start' });
     const selector = fileSelector(path) + (waitForExpansion ? '[data-large-diff-expanded]' : '');
@@ -285,7 +232,7 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
         finishFrame = requestAnimationFrame(() => { restoringPosition.current = false; });
       },
     });
-    if (stop) onActiveFileChange?.(path);
+    if (stop) onActiveFileChange(path);
     else restoringPosition.current = false;
     return () => {
       stop?.();
@@ -361,7 +308,6 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
       if (!scrollElementRef.current?.querySelector(selector)) {
         const index = diff.files.findIndex((f) => getFilePath(f) === filePath);
         if (index < 0) return;
-        scrollTargetRef.current = filePath;
         virtualizer.scrollToIndex(index, { align: 'start' });
       }
       let requestedExpansion = false;
@@ -388,35 +334,30 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
         return;
       }
       const path = getFilePath(diff.files[fileIndex]);
-      scrollTargetRef.current = path;
+      onActiveFileChange(path);
       virtualizer.scrollToIndex(fileIndex, { align: 'center' });
       settleScrollToElement(
         `${fileSelector(path)} [data-line-key="${lineKey}"]`,
         'center',
       );
     },
-  }), [diff.files, virtualizer, settleScrollToElement, saveCurrentPosition, savePendingPosition, scrollToFile]);
+  }), [diff.files, virtualizer, settleScrollToElement, saveCurrentPosition, savePendingPosition, scrollToFile, onActiveFileChange]);
 
   const handleScroll = useCallback(() => {
     if (!restoringPosition.current) pendingPositionKey.current = positionKey;
-    if (!onActiveFileChange) {
-      return;
-    }
-
+    if (stopSettlingScroll.current) return;
     const topFile = getTopVisibleFile();
-    if (!topFile) {
-      return;
-    }
+    const main = scrollElementRef.current;
+    if (!main || !topFile || topFile === activeFile) return;
 
-    if (scrollTargetRef.current) {
-      if (topFile === scrollTargetRef.current) {
-        scrollTargetRef.current = null;
-      }
-      return;
+    // A short file near the end cannot scroll to the top. Keep it selected
+    // when collapsing it makes the browser scroll back to the bottom.
+    if (activeFile && main.scrollTop + main.clientHeight >= main.scrollHeight - 1) {
+      const selected = main.querySelector(fileSelector(activeFile));
+      if (selected && selected.getBoundingClientRect().top >= main.getBoundingClientRect().top) return;
     }
-
     onActiveFileChange(topFile);
-  }, [getTopVisibleFile, onActiveFileChange, positionKey]);
+  }, [getTopVisibleFile, activeFile, onActiveFileChange, positionKey]);
 
   const items = virtualizer.getVirtualItems();
   const [paddingTop, paddingBottom] = items.length > 0
@@ -449,11 +390,17 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
               data-index={virtualItem.index}
               ref={virtualizer.measureElement}
             >
-              {renderFile(file, {
+              {renderFile({
+                file, viewMode, theme,
+                collapsed: collapsedFiles.has(filePath),
+                onToggleCollapse,
+                reviewed: reviewedFiles.has(filePath),
+                onReviewedChange,
+                forceRenderLargeDiff: searchExpandFile === filePath,
                 highlighted: highlightedFile === filePath,
                 onHighlightEnd: () => { if (highlightedFile === filePath) setHighlightedFile(null); },
-                expanded: expandedLargeDiffs.has(filePath),
-                onExpand: handleExpandLargeDiff,
+                largeDiffExpanded: expandedLargeDiffs.has(filePath),
+                onExpandLargeDiff: handleExpandLargeDiff,
               })}
             </div>
           );

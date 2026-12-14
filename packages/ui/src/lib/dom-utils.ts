@@ -2,9 +2,9 @@ export function getFileBlocks(): HTMLElement[] {
   return Array.from(document.querySelectorAll('[id^="file-"]'));
 }
 
-export function getHunkHeaders(): HTMLElement[] {
+export function getHunkHeaders(root: HTMLElement | null): HTMLElement[] {
   return Array.from(
-    document.querySelectorAll('tbody > tr:first-child')
+    root?.querySelectorAll<HTMLElement>('tr[class~="group/hunk"]') ?? []
   );
 }
 
