@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -31,7 +32,9 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   if (snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
     throw new Error('The PR changed while loading. Try again to read the latest revision.');
   }
-  return { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
+  // The target branch can advance without changing the PR's diff.
+  const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
+  return { revision, url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
     head: snapshot.headRefOid, base: snapshot.baseRefOid, patch };
 }
 export async function getPublishedBlob(owner: string, repo: string, oid: string): Promise<string[] | null> {
