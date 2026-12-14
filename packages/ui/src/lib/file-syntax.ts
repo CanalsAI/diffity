@@ -66,11 +66,14 @@ function setOldContext(map: Map<string, SyntaxToken[]>, oldLineNumber: number | 
 // hunks don't line up with the file content.
 export async function buildFileSyntaxMap(
   hunks: DiffHunk[],
-  oldLines: string[],
+  oldLines: string[] | null,
   highlight: HighlightSegment,
   isCancelled: () => boolean,
 ) {
-  const split = splitSegments(hunks, oldLines);
+  // Without the original file, each hunk starts with a fresh grammar state.
+  const split = oldLines === null
+    ? { segments: hunks.map(({ lines }) => ({ type: 'hunk' as const, lines })), tail: null }
+    : splitSegments(hunks, oldLines);
   if (!split) return null;
 
   let sliceStart = performance.now();
@@ -121,6 +124,7 @@ export async function buildFileSyntaxMap(
       continue;
     }
 
+    if (oldLines === null) newState = oldState = undefined;
     const newSide = segment.lines.filter(line => line.type !== 'delete');
     const newResult = await tokenize(newSide.map(line => line.content), newState);
     if (!newResult) return null;
@@ -138,9 +142,10 @@ export async function buildFileSyntaxMap(
     diverged = !sameState(oldState, newState);
   }
 
+  const { tail } = split;
   const loadTail = async () => {
     const tailMap = new Map<string, SyntaxToken[]>();
-    return await addGap(split.tail, tailMap) ? tailMap : new Map<string, SyntaxToken[]>();
+    return tail && await addGap(tail, tailMap) ? tailMap : new Map<string, SyntaxToken[]>();
   };
 
   return { map, loadTail };
