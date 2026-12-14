@@ -30,6 +30,8 @@ export function OrphanedThreads(props: OrphanedThreadsProps) {
   return (
     <div className="border-b border-border bg-bg-secondary/50">
       <button
+        aria-expanded={isExpanded}
+        data-collapsed-threads={isExpanded ? undefined : threads.map(thread => thread.id).join(' ')}
         onClick={() => setIsExpanded(!isExpanded)}
         className="flex items-center gap-2 w-full px-4 py-2 text-xs text-text-muted hover:text-text-secondary transition-colors cursor-pointer"
       >
