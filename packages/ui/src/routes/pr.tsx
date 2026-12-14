@@ -101,12 +101,12 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();
   });
-  return <ReviewDiff key={[loaderData.url, loaderData.base, loaderData.head].join(':')} review={loaderData} viewport={viewport} />;
+  return <ReviewDiff key={loaderData.url + ':' + loaderData.revision} review={loaderData} viewport={viewport} />;
 }
 
 function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {
   const { search: searchParams } = useLocation();
-  const revision = review.base + ':' + review.head;
+  const { revision } = review;
   const diff = useMemo(() => {
     const parsed = parseDiff(review.patch, { includeBlobIds: true });
     return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
