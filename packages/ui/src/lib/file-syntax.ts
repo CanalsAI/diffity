@@ -70,9 +70,11 @@ export async function buildFileSyntaxMap(
   highlight: HighlightSegment,
   isCancelled: () => boolean,
 ) {
-  // Without the original file, each hunk starts with a fresh grammar state.
   const split = oldLines === null
-    ? { segments: hunks.map(({ lines }) => ({ type: 'hunk' as const, lines })), tail: null }
+    ? { segments: hunks.map(hunk => ({
+        type: firstOldLine(hunk) === 1 ? 'hunk' as const : 'partial' as const,
+        lines: hunk.lines,
+      })), tail: null }
     : splitSegments(hunks, oldLines);
   if (!split) return null;
 
@@ -124,7 +126,18 @@ export async function buildFileSyntaxMap(
       continue;
     }
 
-    if (oldLines === null) newState = oldState = undefined;
+    // A partial hunk may start inside a string. A closing delimiter mustn't
+    // change the grammar for every subsequent line.
+    if (segment.type === 'partial') {
+      for (const line of segment.lines) {
+        await yieldIfDue();
+        if (isCancelled()) return null;
+        const tokens = highlight(line.content)?.lines[0]?.tokens;
+        if (tokens) map.set(`${line.type}-${line.newLineNumber ?? line.oldLineNumber}`, tokens);
+      }
+      continue;
+    }
+
     const newSide = segment.lines.filter(line => line.type !== 'delete');
     const newResult = await tokenize(newSide.map(line => line.content), newState);
     if (!newResult) return null;
