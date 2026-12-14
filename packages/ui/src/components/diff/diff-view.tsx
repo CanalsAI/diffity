@@ -166,7 +166,7 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
   useEffect(() => () => stopSettlingScroll.current?.(), []);
 
   const settleScrollToElement = useCallback((
-    selector: string,
+    selector: string | (() => Element | null),
     align: ScrollLogicalPosition,
     onFound?: (el: Element) => void,
     onStop?: () => void,
@@ -193,7 +193,7 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
 
     const doScroll = () => {
       if (frame) return true;
-      const element = document.querySelector(selector);
+      const element = typeof selector === 'string' ? document.querySelector(selector) : selector();
       if (!element) {
         return false;
       }
@@ -364,7 +364,21 @@ export function DiffViewport({ diff, viewMode, collapsedFiles, onRestoreOpenFile
         scrollTargetRef.current = filePath;
         virtualizer.scrollToIndex(index, { align: 'start' });
       }
-      const stop = settleScrollToElement(selector, 'center', element => {
+      let requestedExpansion = false;
+      const findThread = () => {
+        const thread = scrollElementRef.current?.querySelector(selector);
+        if (!thread && !requestedExpansion) {
+          const disclosure = scrollElementRef.current?.querySelector<HTMLButtonElement>(
+            `button[data-collapsed-threads~="${CSS.escape(threadId)}"]`,
+          );
+          if (disclosure) {
+            requestedExpansion = true;
+            disclosure.click();
+          }
+        }
+        return thread ?? null;
+      };
+      const stop = settleScrollToElement(findThread, 'center', element => {
         stop();
         flashThreadElement(element);
       });

@@ -164,6 +164,7 @@ export function Sidebar(props: SidebarProps) {
         commentCountsByFile={commentCountsByFile}
         commentedFilesOnly={commentedFilesOnly}
         onFileClick={handleTreeFileClick}
+        onCommentedFileClick={onCommentedFileClick}
         onReviewedChangeMany={onReviewedChangeMany}
         onExpandedStateChange={setAllExpanded}
       />

@@ -550,6 +550,12 @@ export function FileBlock(props: FileBlockProps) {
       </div>
       {!collapsed && (
         <div className="isolate">
+          <OrphanedThreads
+            threads={orphanedThreads}
+            onEditComment={editComment}
+            onDeleteComment={deleteComment}
+            onDeleteThread={deleteThread}
+          />
           {file.isBinary ? (
             <div className="p-4 text-center text-text-muted italic">Binary file not shown</div>
           ) : file.hunks.length === 0 ? (
@@ -572,13 +578,6 @@ export function FileBlock(props: FileBlockProps) {
               </button>
             </div>
           ) : (
-            <>
-            <OrphanedThreads
-              threads={orphanedThreads}
-              onEditComment={editComment}
-              onDeleteComment={deleteComment}
-              onDeleteThread={deleteThread}
-            />
             <table className="w-full border-collapse table-fixed">
               {viewMode === 'split' ? (
                 <colgroup>
@@ -663,7 +662,6 @@ export function FileBlock(props: FileBlockProps) {
                 );
               })()}
             </table>
-            </>
           )}
         </div>
       )}
