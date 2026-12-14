@@ -7,12 +7,13 @@ import { diffOptions } from '../../queries/diff';
 import { viewedOptions } from '../../queries/viewed';
 import { useTheme } from '../../hooks/use-theme';
 import { useAutoCollapse } from '../../hooks/use-auto-collapse';
-import { useKeyboard } from '../../hooks/use-keyboard';
+import { useDiffControls } from '../../hooks/use-diff-controls';
 import { useReviewThreads } from '../../hooks/use-review-threads';
 import { useReviewHost } from '../../hooks/use-review-host';
 import { useViewedFiles } from '../../hooks/use-viewed-files';
 import { useCommentActions } from '../../hooks/use-comment-actions';
 import { Toolbar } from '../layout/toolbar';
+import { FileBlock } from './file-block';
 import { DiffView, type DiffViewHandle } from './diff-view';
 import { Sidebar } from '../layout/sidebar';
 import { ShortcutModal } from '../layout/shortcut-modal';
@@ -22,12 +23,9 @@ import { PageLoader } from '../layout/skeleton';
 import { useDiffStaleness } from '../../hooks/use-diff-staleness';
 import { refreshDiffWithGate } from '../../lib/large-diff-gate';
 import { toast } from 'sonner';
-import { type ViewMode, getFilePath, getAutoCollapsedPaths } from '../../lib/diff-utils';
+import { type ViewMode, getFilePath } from '../../lib/diff-utils';
 import { sortFilesByTree } from '../../lib/file-tree';
 import { buildFirstOpenThreadByFile, buildThreadCountsByFile, getFilesCommentedSinceViewed } from '../../lib/comment-navigation';
-import { getHunkHeaders, scrollToElement } from '../../lib/dom-utils';
-import { useDiffSearch } from '../../hooks/use-diff-search';
-import { requestHostClose, shouldRequestHostClose } from '../../lib/embedding';
 import { saveViewMode } from '../../lib/view-mode';
 import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchViewedFiles, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails, type ReviewDiff } from '../../lib/api';
 import type { LineSelection } from '../comments/types';
@@ -54,7 +52,6 @@ export function DiffPage() {
     }
   }, [searchParams, setSearchParams]);
   const [hideWhitespace, setHideWhitespace] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
   const { theme, toggleTheme } = useTheme();
   const { autoCollapse, toggleAutoCollapse } = useAutoCollapse();
   const { data: rawDiff, error, isFetching: fetchingDiff } = useDiff(hideWhitespace, refParam);
@@ -69,19 +66,10 @@ export function DiffPage() {
   const [pendingWhitespace, setPendingWhitespace] = useState<boolean | null>(null);
   const changingDiff = refreshingDiff || pendingWhitespace !== null;
   const positionKey = info && !changingDiff ? `diffity-position:${JSON.stringify([info.hostname, info.root, info.branch, refParam])}` : undefined;
-  const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [reviewedFiles, setReviewedFiles] = useState<Set<string>>(new Set());
-  const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
-  const manuallyToggledRef = useRef<Set<string>>(new Set());
-  const knownPathsRef = useRef<Set<string>>(new Set());
   const hasSeededCommentsRef = useRef(false);
   const [pendingSelection, setPendingSelection] = useState<LineSelection | null>(null);
-  const mainRef = useRef<HTMLElement | null>(null);
   const diffViewRef = useRef<DiffViewHandle>(null);
   const hiddenFile = useRef<{ key: string; path: string } | null>(null);
-  const currentFileIdx = useRef(0);
-  const initializedAutoCollapseRef = useRef<boolean | null>(null);
-
   useEffect(() => {
     if (pendingWhitespace === hideWhitespace && !fetchingDiff) setPendingWhitespace(null);
   }, [pendingWhitespace, hideWhitespace, fetchingDiff]);
@@ -108,10 +96,6 @@ export function DiffPage() {
   const commentActions = useCommentActions(sessionId, reviewsEnabled);
   const commentCountsByFile = useMemo(() => buildThreadCountsByFile(threads), [threads]);
 
-  const filesWithComments = useMemo(() => {
-    return new Set(commentCountsByFile.keys());
-  }, [commentCountsByFile]);
-
   const firstOpenThreadByFile = useMemo(() => {
     const fileOrder = diff?.files.map(file => getFilePath(file)) ?? [];
     return buildFirstOpenThreadByFile(threads, fileOrder);
@@ -122,37 +106,15 @@ export function DiffPage() {
     setPendingSelection(null);
   }, [commentActions]);
 
-  useEffect(() => {
-    if (!diff) {
-      return;
-    }
-    const autoCollapseChanged = initializedAutoCollapseRef.current !== null && autoCollapse !== initializedAutoCollapseRef.current;
-    initializedAutoCollapseRef.current = autoCollapse;
-
-    // A reloaded diff (refresh, whitespace toggle) keeps the collapse state of
-    // files the user has already seen; only files new to this page get the
-    // default. Toggling auto-collapse re-applies it to generated files the user
-    // hasn't touched or marked viewed.
-    const autoCollapsible = getAutoCollapsedPaths(diff.files);
-    const known = knownPathsRef.current;
-    setCollapsedFiles((prev) => {
-      const next = new Set<string>();
-      for (const file of diff.files) {
-        const path = getFilePath(file);
-        const reapply = autoCollapseChanged && autoCollapsible.has(path)
-          && !manuallyToggledRef.current.has(path) && !reviewedFiles.has(path);
-        if (known.has(path) && !reapply) {
-          if (prev.has(path)) {
-            next.add(path);
-          }
-        } else if (autoCollapse && autoCollapsible.has(path) && !filesWithComments.has(path) && !manuallyToggledRef.current.has(path)) {
-          next.add(path);
-        }
-      }
-      return next;
-    });
-    knownPathsRef.current = new Set(diff.files.map((file) => getFilePath(file)));
-  }, [diff, autoCollapse]);
+  const persistViewed = useCallback((path: string, reviewed: boolean) => {
+    const persist = reviewed ? markFileViewed : unmarkFileViewed;
+    persist(path, refParam).catch(() => {});
+  }, [refParam]);
+  const {
+    sidebarProps, viewProps, search, showHelp, setShowHelp, mainRef, setCollapsedFiles, manuallyToggledRef, setReviewedFiles,
+  } = useDiffControls({ diff, diffViewRef, autoCollapse, filesWithComments: commentCountsByFile, setViewMode, persistViewed });
+  const { reviewedFiles, onFileClick: handleSidebarFileClick } = sidebarProps;
+  const { onActiveFileChange: setActiveFile } = viewProps;
 
   useEffect(() => {
     if (!serverViewed) {
@@ -192,7 +154,7 @@ export function DiffPage() {
     }
     hasSeededCommentsRef.current = true;
     const commentedSinceViewed = getFilesCommentedSinceViewed(threads, serverViewed.viewedAt);
-    const toExpand = [...filesWithComments].filter(
+    const toExpand = [...commentCountsByFile.keys()].filter(
       (path) => !serverViewed.viewed.includes(path) || commentedSinceViewed.has(path),
     );
     if (toExpand.length === 0) {
@@ -205,231 +167,7 @@ export function DiffPage() {
       }
       return next;
     });
-  }, [serverThreads, threads, filesWithComments, serverViewed]);
-
-  const restoreOpenFile = useCallback((path: string) => {
-    manuallyToggledRef.current.add(path);
-    setCollapsedFiles((prev) => {
-      if (!prev.has(path)) return prev;
-      const next = new Set(prev);
-      next.delete(path);
-      return next;
-    });
-  }, []);
-
-  const handleToggleCollapse = useCallback((path: string) => {
-    const toggled = manuallyToggledRef.current;
-    if (toggled.has(path)) {
-      toggled.delete(path);
-    } else {
-      toggled.add(path);
-    }
-    setCollapsedFiles((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-      return next;
-    });
-  }, []);
-
-  const handleReviewedChange = useCallback((path: string, reviewed: boolean, reanchor = true) => {
-    setReviewedFiles((prev) => {
-      const next = new Set(prev);
-      if (reviewed) {
-        next.add(path);
-      } else {
-        next.delete(path);
-      }
-      return next;
-    });
-    const persist = reviewed ? markFileViewed : unmarkFileViewed;
-    persist(path, refParam).catch(() => {});
-    if (reviewed) {
-      // Collapsing a file removes its body height. The virtualizer compensates
-      // by subtracting the whole removed height from the scroll offset — even
-      // the part that was below the fold — which yanks the view upward (a big
-      // jump for a large file). Capture the file's top before collapsing and
-      // pin the scroll to it so the collapsed header stays put at the top.
-      const container = mainRef.current;
-      let pinTop: number | null = null;
-      if (reanchor && container) {
-        const fileEl = container.ownerDocument.getElementById(`file-${encodeURIComponent(path)}`);
-        if (fileEl) {
-          const offsetFromTop = fileEl.getBoundingClientRect().top - container.getBoundingClientRect().top;
-          // Only pin when the file extends above the viewport top — that's the
-          // case where collapsing yanks the view upward. A file sitting fully
-          // below the top collapses in place with no jump, so leave it alone.
-          if (offsetFromTop <= 0) {
-            pinTop = Math.max(0, container.scrollTop + offsetFromTop);
-          }
-        }
-      }
-      setCollapsedFiles((prev) => {
-        const next = new Set(prev);
-        next.add(path);
-        return next;
-      });
-      if (container && pinTop !== null) {
-        const target = pinTop;
-        // The over-compensation is always upward (below target), so only correct
-        // upward drift — this leaves the user free to scroll down immediately.
-        const pin = () => { if (container.scrollTop < target) container.scrollTop = target; };
-        // The virtualizer compensates for the collapsed height by scrolling up.
-        // Snap back on that scroll event (fired before paint) to avoid a visible
-        // flash, and re-assert over the next frames as a safety net.
-        const onScroll = () => pin();
-        container.addEventListener('scroll', onScroll);
-        pin();
-        requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
-        setTimeout(() => {
-          pin();
-          container.removeEventListener('scroll', onScroll);
-        }, 200);
-      }
-    } else {
-      setCollapsedFiles((prev) => {
-        const next = new Set(prev);
-        next.delete(path);
-        return next;
-      });
-    }
-  }, [refParam]);
-
-  const handleReviewedChangeMany = useCallback((paths: string[], reviewed: boolean) => {
-    if (paths.length === 0) {
-      return;
-    }
-    setReviewedFiles((prev) => {
-      const next = new Set(prev);
-      for (const path of paths) {
-        if (reviewed) {
-          next.add(path);
-        } else {
-          next.delete(path);
-        }
-      }
-      return next;
-    });
-    const persist = reviewed ? markFileViewed : unmarkFileViewed;
-    for (const path of paths) {
-      persist(path, refParam).catch(() => {});
-    }
-    setCollapsedFiles((prev) => {
-      const next = new Set(prev);
-      for (const path of paths) {
-        if (reviewed) {
-          next.add(path);
-        } else {
-          next.delete(path);
-        }
-      }
-      return next;
-    });
-  }, [refParam]);
-
-  const getCurrentFilePath = useCallback((): string | null => {
-    if (!diff) {
-      return null;
-    }
-    return getFilePath(diff.files[currentFileIdx.current]);
-  }, [diff]);
-
-  const navigateFile = useCallback((direction: number) => {
-    if (!diff) {
-      return;
-    }
-    const nextIdx = Math.max(0, Math.min(diff.files.length - 1, currentFileIdx.current + direction));
-    currentFileIdx.current = nextIdx;
-    const path = getFilePath(diff.files[nextIdx]);
-    diffViewRef.current?.scrollToFile(path, { highlight: true });
-  }, [diff]);
-
-  const navigateHunk = useCallback((direction: number) => {
-    const hunks = getHunkHeaders();
-    if (hunks.length === 0) {
-      return;
-    }
-    let target = direction > 0 ? hunks[0] : hunks[hunks.length - 1];
-
-    for (let i = 0; i < hunks.length; i++) {
-      const rect = hunks[i].getBoundingClientRect();
-      if (direction > 0 && rect.top > 100) {
-        target = hunks[i];
-        break;
-      }
-      if (direction < 0 && rect.top < -10) {
-        target = hunks[i];
-      }
-    }
-
-    scrollToElement(target);
-  }, []);
-
-  const { searchQuery, setSearchQuery, debouncedSearchQuery, searchIndex, searchMatches, currentMatchId,
-    searchExpandFile, focusDiffSearch, goToNextMatch, goToPrevMatch } = useDiffSearch(diff, diffViewRef, setCollapsedFiles);
-
-  useKeyboard({
-    onNextFile: () => navigateFile(1),
-    onPrevFile: () => navigateFile(-1),
-    onNextHunk: () => navigateHunk(1),
-    onPrevHunk: () => navigateHunk(-1),
-    onToggleCollapse: () => {
-      const path = getCurrentFilePath();
-      if (path) {
-        handleToggleCollapse(path);
-      }
-    },
-    onCollapseAll: () => {
-      if (!diff) {
-        return;
-      }
-      const allPaths = diff.files.map((f) => getFilePath(f));
-      const anyExpanded = allPaths.some((p) => !collapsedFiles.has(p));
-      manuallyToggledRef.current = new Set();
-      if (anyExpanded) {
-        setCollapsedFiles(new Set(allPaths));
-      } else {
-        setCollapsedFiles(new Set());
-      }
-    },
-    onToggleReviewed: () => {
-      const path = getCurrentFilePath();
-      if (!path) {
-        return;
-      }
-      const wasReviewed = reviewedFiles.has(path);
-      handleReviewedChange(path, !wasReviewed, false);
-      if (!wasReviewed) {
-        navigateFile(1);
-      }
-    },
-    onUnifiedView: () => setViewMode('unified'),
-    onSplitView: () => setViewMode('split'),
-    onShowHelp: () => setShowHelp(true),
-    onFocusSearch: () => {
-      const input = document.querySelector(
-        'input[placeholder="Filter files..."]',
-      ) as HTMLInputElement;
-      if (input) {
-        input.focus();
-      }
-    },
-    onFindInDiff: focusDiffSearch,
-    onEscape: (event) => {
-      if (showHelp) {
-        setShowHelp(false);
-        return;
-      }
-      if (window.parent !== window && shouldRequestHostClose(event.defaultPrevented, !!document.querySelector('dialog[open]'))) {
-        diffViewRef.current?.freezeScroll();
-        diffViewRef.current?.savePendingPosition();
-        requestHostClose();
-      }
-    },
-  });
+  }, [serverThreads, threads, commentCountsByFile, serverViewed]);
 
   const queryClient = useQueryClient();
   const resumingReview = useRef(false);
@@ -547,11 +285,6 @@ export function DiffPage() {
     }
   }, [changingDiff, queryClient, refParam, refreshRepoInfo, resetStaleness]);
 
-  const handleSidebarFileClick = useCallback((path: string) => {
-    setActiveFile(path);
-    diffViewRef.current?.scrollToFile(path, { highlight: true });
-  }, []);
-
   const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
     setActiveFile(filePath);
     setCollapsedFiles((prev) => {
@@ -573,10 +306,6 @@ export function DiffPage() {
     }
     handleScrollToThread(threadId, path);
   }, [firstOpenThreadByFile, handleSidebarFileClick, handleScrollToThread]);
-
-  const handleActiveFileFromScroll = useCallback((path: string) => {
-    setActiveFile(path);
-  }, []);
 
   if (error) {
     return (
@@ -619,12 +348,12 @@ export function DiffPage() {
         githubDetails={githubDetails}
         sessionId={sessionId}
         onGitHubPulled={() => queryClient.invalidateQueries({ queryKey: ['threads'] })}
-        searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
-        searchMatchCount={searchMatches.length}
-        searchCurrentIndex={searchIndex}
-        onSearchNext={goToNextMatch}
-        onSearchPrev={goToPrevMatch}
+        searchQuery={search.searchQuery}
+        onSearchQueryChange={search.setSearchQuery}
+        searchMatchCount={search.searchMatches.length}
+        searchCurrentIndex={search.searchIndex}
+        onSearchNext={search.goToNextMatch}
+        onSearchPrev={search.goToPrevMatch}
       />
       {isStale && <StaleDiffBanner onRefresh={handleRefreshDiff} />}
       <div className="flex flex-1 overflow-hidden">
@@ -637,43 +366,32 @@ export function DiffPage() {
             <p className="text-xs text-text-muted">There are no differences to display.</p>
           </div>
         ) : <Sidebar
-          files={diff?.files || []}
-          activeFile={activeFile}
-          reviewedFiles={reviewedFiles}
+          {...sidebarProps}
+          files={diff.files}
           commentCountsByFile={commentCountsByFile}
-          onFileClick={handleSidebarFileClick}
           onCommentedFileClick={handleSidebarCommentedFileClick}
-          onReviewedChangeMany={handleReviewedChangeMany}
         />}
         {diff.files.length > 0 ? (
           <DiffView
+            {...viewProps}
             diff={diff}
             viewMode={viewMode}
             theme={theme}
-            collapsedFiles={collapsedFiles}
-            onToggleCollapse={handleToggleCollapse}
-            onRestoreOpenFile={restoreOpenFile}
             positionKey={positionKey}
-            reviewedFiles={reviewedFiles}
-            onReviewedChange={handleReviewedChange}
-            onActiveFileChange={handleActiveFileFromScroll}
-            handle={diffViewRef}
-            baseRef={refParam}
-            canRevert={canRevert}
-            onRevert={handleRevert}
-            scrollRef={(node) => {
-              mainRef.current = node;
-            }}
-            threads={threads}
-            commentsEnabled={reviewsEnabled}
-            commentActions={commentActions}
-            onAddThread={handleAddThread}
-            pendingSelection={pendingSelection}
-            onPendingSelectionChange={setPendingSelection}
-            searchMatches={searchMatches}
-            currentSearchMatchId={currentMatchId}
-            searchActive={debouncedSearchQuery.length > 0}
-            searchExpandFile={searchExpandFile}
+            renderFile={props => (
+              <FileBlock
+                {...props}
+                baseRef={refParam}
+                canRevert={canRevert}
+                onRevert={handleRevert}
+                threads={threads}
+                commentsEnabled={reviewsEnabled}
+                commentActions={commentActions}
+                onAddThread={handleAddThread}
+                pendingSelection={pendingSelection}
+                onPendingSelectionChange={setPendingSelection}
+              />
+            )}
           />
         ) : null}
       </div>

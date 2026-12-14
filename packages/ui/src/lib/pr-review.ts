@@ -1,8 +1,7 @@
 import type { DiffFile, DiffLine } from '@diffity/parser';
 import type { CommentSide } from '../components/comments/types';
-import { getFilePath } from './diff-utils';
-
 import type { PublishedThread } from '@diffity/github';
+import { getFilePath } from './diff-utils';
 
 export function lineNumber(line: DiffLine, side: CommentSide) {
   return side === 'old' ? line.oldLineNumber : line.newLineNumber;
