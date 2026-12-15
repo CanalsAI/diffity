@@ -26,6 +26,7 @@ test('previews available file patches when GitHub rejects an oversized diff', as
     assert.equal(args[0], 'repos/org/repo/pulls/1/files?per_page=100');
     return JSON.stringify([
       { filename: 'new file.ts', status: 'added', patch: '@@ -0,0 +1 @@\n+hello' },
+      { filename: 'app.svelte', sha: 'abc1234', status: 'modified', patch: '@@ -5 +5 @@\n-old\n+new' },
       { filename: 'no-patch.bin', status: 'modified' },
     ]);
   };
@@ -33,7 +34,10 @@ test('previews available file patches when GitHub rejects an oversized diff', as
   const review = await getPublishedReview('org', 'repo', 1, read);
 
   assert.equal(review.fileCount, 301);
-  assert.equal(review.patch, 'diff --git "a/new file.ts" "b/new file.ts"\n--- /dev/null\n@@ -0,0 +1 @@\n+hello');
+  assert.equal(review.patch, [
+    'diff --git "a/new file.ts" "b/new file.ts"\n--- /dev/null\n@@ -0,0 +1 @@\n+hello',
+    'diff --git "a/app.svelte" "b/app.svelte"\nindex 0000000..abc1234\n@@ -5 +5 @@\n-old\n+new',
+  ].join('\n'));
 });
 
 test('preserves unrelated GitHub errors instead of requesting a partial diff', async () => {

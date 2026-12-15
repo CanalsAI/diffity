@@ -11,7 +11,7 @@ async function api(...args: string[]) {
 }
 
 interface PullFile {
-  filename: string; previous_filename?: string; status: string; patch?: string;
+  filename: string; sha: string; previous_filename?: string; status: string; patch?: string;
 }
 
 async function readPatch(endpoint: string, read: typeof api) {
@@ -26,10 +26,12 @@ async function readPatch(endpoint: string, read: typeof api) {
   // Keep the preview bounded. GitHub can omit individual patches, too.
   const files: PullFile[] = JSON.parse(await read(endpoint + '/files?per_page=100'));
   const patches: string[] = [];
-  for (const { filename, previous_filename, status, patch } of files) {
+  for (const { filename, sha, previous_filename, status, patch } of files) {
     if (!patch) continue;
     const from = previous_filename ?? filename;
     const header = [`diff --git ${JSON.stringify('a/' + from)} ${JSON.stringify('b/' + filename)}`];
+    // The files endpoint only provides the new blob for edits and renames.
+    if (sha && status !== 'added' && status !== 'removed') header.push(`index 0000000..${sha}`);
     if (status === 'added') header.push('--- /dev/null');
     if (status === 'removed') header.push('+++ /dev/null');
     if (status === 'renamed') header.push('rename from ' + JSON.stringify(from), 'rename to ' + JSON.stringify(filename));

@@ -125,8 +125,10 @@ export function DiffView({
     const timers: ReturnType<typeof setTimeout>[] = [];
     let observer: MutationObserver | undefined;
     let frame = 0;
-    const stop = () => {
+    const stop = (event?: Event) => {
       if (input.signal.aborted) return;
+      // The first wheel scroll can arrive before the next animation frame.
+      if (event?.type === 'wheel') restoringPosition.current = false;
       input.abort();
       observer?.disconnect();
       cancelAnimationFrame(frame);

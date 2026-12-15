@@ -13,6 +13,7 @@ import { DiffSearchBar } from '../components/diff/diff-search-bar';
 import { HunkWithGap } from '../components/diff/hunk-with-gap';
 import { useDiffControls } from '../hooks/use-diff-controls';
 import { getViewMode, saveViewMode } from '../lib/view-mode';
+import { restoreOldLines } from '../lib/file-syntax';
 import { sortFilesByTree } from '../lib/file-tree';
 import type { ViewMode } from '../lib/diff-utils';
 import { useTheme } from '../hooks/use-theme';
@@ -40,16 +41,17 @@ function BackToCheckout() {
 function FileDiff(props: FileFrameProps & { prUrl: string }) {
   const { file, prUrl, viewMode: mode } = props;
   const queryClient = useQueryClient();
-  const blob = file.oldBlob;
-  const loadOldLines = useCallback(() => {
-    if (!blob) return Promise.resolve(null);
-    return queryClient.ensureQueryData({
+  const loadOldLines = useCallback(async () => {
+    const blob = file.oldBlob ?? file.newBlob;
+    if (!blob) return null;
+    const lines = await queryClient.ensureQueryData({
       queryKey: ['published-blob', prUrl, blob],
       staleTime: Infinity,
       queryFn: ({ signal }) => apiFetch<string[] | null>(
         '/api/github/published-review?' + new URLSearchParams({ pr: prUrl, blob }), { signal }),
     });
-  }, [queryClient, prUrl, blob]);
+    return lines && !file.oldBlob ? restoreOldLines(file.hunks, lines) : lines;
+  }, [queryClient, prUrl, file]);
   return (
     <FileFrame {...props} loadOldLines={loadOldLines}
       renderRows={tokens => file.hunks.map((hunk, index) => (

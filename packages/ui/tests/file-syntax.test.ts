@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { DiffHunk, DiffLine } from '@diffity/parser';
 import type { GrammarState } from 'shiki/types';
 import { loadHighlighter } from '../src/hooks/use-highlighter';
-import { buildFileSyntaxMap } from '../src/lib/file-syntax';
+import { buildFileSyntaxMap, restoreOldLines } from '../src/lib/file-syntax';
 
 const oldLines = [
   '<script lang="ts">',
@@ -52,6 +52,23 @@ async function setup() {
   };
   return { highlight, isColored };
 }
+
+it('recovers embedded languages from a preview with only the new blob', async () => {
+  const { highlight, isColored } = await setup();
+  const hunks = [
+    hunk(4, 1, 3, 0, [line('delete', oldLines[3], 4, null)]),
+    hunk(8, 1, 7, 1, [line('delete', oldLines[7], 8, null), line('add', '  $brand: blue;', null, 7)]),
+  ];
+  const updated = oldLines.filter((_, i) => i !== 3);
+  updated[6] = '  $brand: blue;';
+
+  const original = restoreOldLines(hunks, updated);
+  const result = await buildFileSyntaxMap(hunks, original, highlight, () => false);
+
+  expect(original).toEqual(oldLines);
+  expect(isColored(result?.map.get('delete-4'), 'let')).toBe(true);
+  expect(isColored(result?.map.get('add-7'), 'blue')).toBe(true);
+});
 
 it('colors script code in a hunk that starts after the opening script tag', async () => {
   const { highlight, isColored } = await setup();
