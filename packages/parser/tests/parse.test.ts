@@ -25,6 +25,13 @@ diff --git "a/caf\303\251.ts" "b/caf\303\251.ts"
     expect(files.map(file => file.hunks[0].lines.map(line => line.content))).toEqual([['-- old', '++ new'], ['one', 'two']]);
   });
 
+  it('retains the available blob ID when a partial patch has no base ID', () => {
+    const { files } = parseDiff('diff --git a/app.svelte b/app.svelte\nindex 0000000..abc1234', { includeBlobIds: true });
+
+    expect(files[0].oldBlob).toBeUndefined();
+    expect(files[0].newBlob).toBe('abc1234');
+  });
+
   describe('basic formats', () => {
     it('parses single file with additions only', () => {
       const result = parseDiff(fixture('single-file-additions.diff'));

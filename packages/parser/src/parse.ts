@@ -117,7 +117,9 @@ export function parseDiff(raw: string, { includeBlobIds = false } = {}): ParsedD
     }
 
     if (includeBlobIds && !currentHunk && line.startsWith('index ')) {
-      currentFile.oldBlob = /^index ([0-9a-f]+)\.\./.exec(line)?.[1];
+      const ids = /^index ([0-9a-f]+)\.\.([0-9a-f]+)/.exec(line);
+      if (ids && !/^0+$/.test(ids[1])) currentFile.oldBlob = ids[1];
+      if (ids && !/^0+$/.test(ids[2])) currentFile.newBlob = ids[2];
     }
 
     const oldModeMatch = line.match(OLD_MODE_RE);

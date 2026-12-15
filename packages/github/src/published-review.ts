@@ -10,6 +10,36 @@ async function api(...args: string[]) {
   return stdout;
 }
 
+interface PullFile {
+  filename: string; sha: string; previous_filename?: string; status: string; patch?: string;
+}
+
+async function readPatch(endpoint: string, read: typeof api) {
+  try {
+    return await read('-H', 'Accept: application/vnd.github.diff', endpoint);
+  } catch (error) {
+    // gh writes GitHub's structured diff-limit error to stdout.
+    const { stdout } = error as { stdout?: string };
+    if (!stdout || !/"code"\s*:\s*"too_large"|diff exceeded the maximum/i.test(stdout)) throw error;
+  }
+
+  // Keep the preview bounded. GitHub can omit individual patches, too.
+  const files: PullFile[] = JSON.parse(await read(endpoint + '/files?per_page=100'));
+  const patches: string[] = [];
+  for (const { filename, sha, previous_filename, status, patch } of files) {
+    if (!patch) continue;
+    const from = previous_filename ?? filename;
+    const header = [`diff --git ${JSON.stringify('a/' + from)} ${JSON.stringify('b/' + filename)}`];
+    // The files endpoint only provides the new blob for edits and renames.
+    if (sha && status !== 'added' && status !== 'removed') header.push(`index 0000000..${sha}`);
+    if (status === 'added') header.push('--- /dev/null');
+    if (status === 'removed') header.push('+++ /dev/null');
+    if (status === 'renamed') header.push('rename from ' + JSON.stringify(from), 'rename to ' + JSON.stringify(filename));
+    patches.push(...header, patch);
+  }
+  return patches.join('\n');
+}
+
 interface Entry {
   url: string;
   author: { login: string } | null;
@@ -75,7 +105,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   }
   const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
   const [patch, comments, reviews, threads] = await Promise.all([
-    read('-H', 'Accept: application/vnd.github.diff', endpoint),
+    readPatch(endpoint, read),
     all('comments', snapshot.comments), all('reviews', snapshot.reviews), all('reviewThreads', snapshot.reviewThreads),
   ]);
   const format = (c: Entry, at = c.createdAt) => ({ author: c.author?.login ?? null, body: c.body, at });
