@@ -241,6 +241,13 @@ export function DiffView({
     };
   });
 
+  // A layout change can invalidate the saved offset without firing a scroll.
+  useEffect(() => {
+    if (!restoringPosition.current && lastRestoredPositionKey.current === positionKey) {
+      pendingPositionKey.current = positionKey;
+    }
+  }, [positionKey, viewMode, expandedLargeDiffs, collapsedFiles]);
+
   useEffect(() => {
     pendingPositionKey.current = undefined;
     if (!positionKey || lastRestoredPositionKey.current === positionKey) return;

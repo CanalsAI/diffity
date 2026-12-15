@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation, useRevalidator, useRouteError } from 'react-router';
+import { Link, useLocation, useRevalidator, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff } from '@diffity/parser';
 import type { Route } from './+types/pr';
 import { apiFetch } from '../lib/api';
@@ -23,15 +23,18 @@ import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
 import { OptionsMenu } from '../components/layout/options-menu';
 
+export { shouldRevalidate } from '../lib/view-mode';
+
 export function clientLoader({ request }: Route.ClientLoaderArgs) {
   const pr = new URL(request.url).searchParams.get('pr') ?? '';
   return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal: request.signal });
 }
 
-function checkoutUrl(search: string) {
-  const params = new URLSearchParams(search);
+function BackToCheckout() {
+  const params = new URLSearchParams(useLocation().search);
+  if (params.get('publishedReview') === '1') return null;
   params.delete('pr');
-  return '/diff?' + params;
+  return <Link className="mr-3 text-accent hover:underline" to={'/diff?' + params}>Back to checkout</Link>;
 }
 
 function FileDiff(props: FileFrameProps & { prUrl: string }) {
@@ -70,7 +73,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
 }
 
 function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {
-  const { search: searchParams } = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { revision } = review;
   const diff = useMemo(() => {
     const parsed = parseDiff(review.patch, { includeBlobIds: true });
@@ -87,10 +90,15 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   }
   const { theme, toggleTheme } = useTheme();
   const { autoCollapse } = useAutoCollapse();
-  const [mode, setMode] = useState(() => getViewMode(new URLSearchParams(searchParams).get('view')));
+  const [mode, setMode] = useState(() => getViewMode(searchParams.get('view')));
   function changeMode(value: ViewMode) {
     setMode(value);
     saveViewMode(value);
+    if (searchParams.has('view') && searchParams.get('view') !== value) {
+      const params = new URLSearchParams(searchParams);
+      params.set('view', value);
+      setSearchParams(params, { replace: true, preventScrollReset: true });
+    }
   }
   const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
@@ -114,7 +122,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         <BranchBadge branch={review.branch} />
       </div>
       <DiffSummaryStats diff={diff} />
-      <Link className="text-accent hover:underline" to={checkoutUrl(searchParams)}>Back to checkout</Link>
+      <BackToCheckout />
       <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
         <DiffSearchBar query={search.searchQuery} onQueryChange={search.setSearchQuery} matchCount={search.searchMatches.length}
           currentIndex={search.searchIndex} onNext={search.goToNextMatch} onPrev={search.goToPrevMatch} />
@@ -122,7 +130,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         <OptionsMenu theme={theme} onToggleTheme={toggleTheme} />
       </div>
     </header>
-    {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent">View on GitHub</a></p>}
+    {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
     <div className="flex min-h-0 flex-1">
       {!!files.length && <Sidebar {...sidebarProps} files={files} commentCountsByFile={new Map()}
         onCommentedFileClick={sidebarProps.onFileClick} />}
@@ -131,7 +139,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
           positionKey={'diffity-position:pr:' + review.url}
           renderFile={props => <FileDiff {...props} prUrl={review.url} />}
         />
-      ) : <p role="status" className="p-4">No changed files.</p>}</div>
+      ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
     </div>
     {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
   </div>;
@@ -141,6 +149,6 @@ export function ErrorBoundary() {
   const error = useRouteError();
   return <main className="p-6 text-text"><h1>Couldn’t load the pull request</h1>
     <p>{error instanceof Error ? error.message : 'Check your workspace GitHub access and try again.'}</p>
-    <Link className="mr-3 text-accent" to={checkoutUrl(useLocation().search)}>Back to checkout</Link>
+    <BackToCheckout />
     <button className="mt-3 text-accent" onClick={() => location.reload()}>Try again</button></main>;
 }
