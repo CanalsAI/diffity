@@ -59,11 +59,6 @@ export function canAddress(thread: PublishedThread) {
   return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
 }
 
-export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string; confirmed: number }>) {
-  return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
-    (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
-}
-
 export function reviewDraftsEnabled() {
   const params = new URLSearchParams(location.search);
   return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
@@ -80,16 +75,19 @@ export function privateAction<T>(review: PublishedReview, body: unknown) {
   });
 }
 
-export async function addressThreads(review: PublishedReview, threads: PublishedThread[], instructions: string) {
-  const { id } = await privateAction<{ id: string }>(review, {
-    threads: threads.map(thread => ({ ...thread, version: conversationVersion(thread) })), instructions,
-  });
-  try {
-    const status = await sendAgent(review, '', id);
-    await privateAction(review, { delivered: id }).catch(() => {});
-    return status;
-  } catch (error) {
+export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string) {
+  const context = Array.isArray(target)
+    ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
+    : { selection: target };
+  const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
+  const status = await sendAgent(review, '', id).catch(async error => {
     if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
     throw error;
+  });
+  try {
+    await privateAction(review, { delivered: id });
+  } catch {
+    throw new UnconfirmedDelivery(id);
   }
+  return { id, status };
 }
