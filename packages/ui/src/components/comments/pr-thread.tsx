@@ -66,7 +66,7 @@ function OriginalHunk({ path, patch, theme }: { path: string; patch: string; the
 }
 
 export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
-  const answer = useContext(AgentAnswers).get(thread.url);
+  const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
   const first = thread.comments[0];

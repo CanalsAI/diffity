@@ -28,7 +28,7 @@ function PrivateAnswer({ summary, earlier }: { summary: string; earlier?: boolea
 
 export function PrivateReceipt({ note }: { note: Receipt }) {
   const host = reviewHost();
-  const answer = useContext(AgentAnswers).get(note.id);
+  const answer = useContext(AgentAnswers)?.get(note.id);
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   const label = uncertain ? 'Delivery unconfirmed. Check the agent before sending again.'
     : note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
@@ -60,8 +60,10 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
   const client = useQueryClient();
   const { revalidate } = useRevalidator();
   const [publicStatus, setPublicStatus] = useState('');
-  const previous = useContext(AgentAnswers).get(thread?.url ?? '');
+  const answers = useContext(AgentAnswers);
+  const previous = answers?.get(thread?.url ?? '');
   const answer = previous?.version === version ? previous : undefined;
+  const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const mutationKey = ['published-action', key];
   const pending = useIsMutating({ mutationKey }) > 0;
   const mutation = useMutation({
@@ -167,7 +169,7 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
         <button className={secondary} onClick={cancel}>Cancel</button>
       </> : <>
-        {thread && agent && canAddress(thread) && (!sent || reviewDraftsEnabled()) && !answer?.confirmed && <div className="flex">
+        {thread && agent && canAddress(thread) && canSend && <div className="flex">
           <button className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
             aria-label="Add instructions" onClick={() => setMode('agent')}>
