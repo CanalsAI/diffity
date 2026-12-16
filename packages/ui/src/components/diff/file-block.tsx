@@ -3,16 +3,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { DiffHunk } from '@diffity/parser';
 import type { DiffFile, DiffLine as DiffLineType } from '@diffity/parser';
-import type { GrammarState } from 'shiki/types';
 import type { SyntaxToken } from '../../lib/syntax-token';
-import { useHighlighter } from '../../hooks/use-highlighter';
+import type { HighlightedTokens } from '../../hooks/use-highlighter';
+import { useFileSyntax } from '../../hooks/use-file-syntax';
 import type { CommentSide, LineSelection } from '../comments/types';
 import { type ViewMode, getFilePath, buildChangeGroupPatch, extractLinesFromDiff, extractLinesFromExpandedLines } from '../../lib/diff-utils';
 import { revertHunk as apiRevertHunk } from '../../lib/api';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { computeGaps, createContextLines, getExpandRange, type ExpandableGap } from '../../lib/context-expansion';
 import { fileContentOptions } from '../../queries/file';
-import { buildFileSyntaxMap, oldLinesFromHunks } from '../../lib/file-syntax';
 import type { CommentActions } from '../../hooks/use-comment-actions';
 import type { CommentThread } from '../comments/types';
 import { GENERAL_THREAD_FILE_PATH, DEFAULT_AUTHOR } from '../comments/types';
@@ -82,41 +81,20 @@ interface GapExpansion {
 
 export function FileBlock(props: FileBlockProps) {
   const {
-    file, viewMode, collapsed, onToggleCollapse, reviewed, onReviewedChange, theme, baseRef, canRevert, onRevert,
+    file, viewMode, baseRef, canRevert, onRevert,
     threads: allThreads, commentsEnabled, commentActions, onAddThread: rawAddThread, pendingSelection, onPendingSelectionChange,
-    highlighted, onHighlightEnd, forceRenderLargeDiff, largeDiffExpanded, onExpandLargeDiff,
   } = props;
 
-  const totalLines = getTotalLineCount(file);
-  const isLargeDiff = totalLines >= LARGE_DIFF_LINE_THRESHOLD;
   const filePath = getFilePath(file);
 
-  const fileRef = useRef<HTMLDivElement>(null);
-  const scrollOnExpand = useRef(false);
   const [expansions, setExpansions] = useCommentDraftState(`context:${filePath}`, new Map<string, GapExpansion>());
   const [loadingDirection, setLoadingDirection] = useState<'up' | 'down' | 'all' | null>(null);
 
-  useEffect(() => {
-    if (collapsed || !scrollOnExpand.current) return;
-    const frame = requestAnimationFrame(() => {
-      scrollOnExpand.current = false;
-      if (fileRef.current) scrollToElement(fileRef.current);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [largeDiffExpanded, collapsed]);
-
-  const handleToggleCollapse = () => {
-    scrollOnExpand.current = collapsed;
-    onToggleCollapse(filePath);
-  };
-  const showRename = file.status === 'renamed' && file.oldPath !== file.newPath;
   const isNewFile = file.status === 'added';
 
   const queryClient = useQueryClient();
   const fileContentPath = file.oldPath || filePath;
   const fileLineCount = file.oldFileLineCount ?? null;
-
-  const { copied: pathCopied, copy: copyPath } = useCopy();
 
   const [confirmRevertChange, setConfirmRevertChange] = useState<{ hunk: DiffHunk; startIndex: number; endIndex: number } | null>(null);
 
@@ -126,7 +104,6 @@ export function FileBlock(props: FileBlockProps) {
     await apiRevertHunk(patch);
     onRevert?.();
   }, [file, onRevert]);
-
 
   const { addReply, resolveThread, unresolveThread, dismissThread, editComment, deleteComment, deleteThread } = commentActions;
 
@@ -157,17 +134,6 @@ export function FileBlock(props: FileBlockProps) {
   const allFileThreads = useMemo(() => {
     return allThreads.filter(t => t.filePath === filePath && t.filePath !== GENERAL_THREAD_FILE_PATH);
   }, [allThreads, filePath]);
-  const isDiffHidden = isLargeDiff && !largeDiffExpanded && !forceRenderLargeDiff && allFileThreads.length === 0;
-
-  const showCode = !collapsed && !isDiffHidden && !file.isBinary && file.hunks.length > 0;
-  const { highlight, highlightSegment: highlightSegmentWithTheme, ready, embedsLanguages } = useHighlighter(showCode ? filePath : null);
-  const highlightLine = useMemo(() => ready ? (code: string) => highlight(code, theme) : undefined, [ready, highlight, theme]);
-  const highlightSegment = useMemo(
-    () => ready ? (code: string, grammarState?: GrammarState) => highlightSegmentWithTheme(code, theme, grammarState) : undefined,
-    [ready, highlightSegmentWithTheme, theme],
-  );
-  const tailLoaderRef = useRef<(() => Promise<Map<string, SyntaxToken[]>>) | null>(null);
-
   const { anchoredThreads: fileThreads, orphanedThreads } = useMemo(() => {
     const diffLineNumbers = new Set<string>();
     const addLines = (lines: DiffLineType[]) => {
@@ -247,90 +213,6 @@ export function FileBlock(props: FileBlockProps) {
     }
     return false;
   }, [isLineInSelection, pendingSelection, filePath, fileThreads]);
-
-
-  const [syntaxMap, setSyntaxMap] = useState<Map<string, SyntaxToken[]> | undefined>(undefined);
-
-  useEffect(() => {
-    tailLoaderRef.current = null;
-    if (!highlightLine) {
-      return;
-    }
-
-    const allLines: { content: string; type: string; num: number | null }[] = [];
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        const num = line.type === 'delete' ? line.oldLineNumber : line.newLineNumber;
-        allLines.push({ content: line.content, type: line.type, num });
-      }
-    }
-
-    let cancelled = false;
-    const map = new Map<string, SyntaxToken[]>();
-    let index = 0;
-    const CHUNK_SIZE = 50;
-
-    const processChunk = () => {
-      if (cancelled) {
-        return;
-      }
-
-      const end = Math.min(index + CHUNK_SIZE, allLines.length);
-      for (let i = index; i < end; i++) {
-        const line = allLines[i];
-        const highlighted = highlightLine(line.content);
-        if (highlighted && highlighted.length > 0) {
-          const key = `${line.type}-${line.num}`;
-          map.set(key, highlighted[0].tokens);
-        }
-      }
-
-      index = end;
-      if (index < allLines.length) {
-        requestAnimationFrame(processChunk);
-      } else if (!cancelled) {
-        setSyntaxMap(new Map(map));
-      }
-    };
-
-    if (!embedsLanguages) {
-      requestAnimationFrame(processChunk);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const loadOldLines = file.status === 'added' ? Promise.resolve([])
-      : file.status === 'deleted' ? Promise.resolve(oldLinesFromHunks(file.hunks))
-      : queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef));
-    loadOldLines
-      .then(oldLines => highlightSegment && buildFileSyntaxMap(file.hunks, oldLines, highlightSegment, () => cancelled))
-      .catch(() => null)
-      .then(fileSyntax => {
-        if (cancelled) {
-          return;
-        }
-        if (fileSyntax) {
-          tailLoaderRef.current = fileSyntax.loadTail;
-          setSyntaxMap(fileSyntax.map);
-        } else {
-          requestAnimationFrame(processChunk);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [file, highlightLine, highlightSegment, embedsLanguages, queryClient, fileContentPath, baseRef]);
-
-  useEffect(() => {
-    const loadTail = tailLoaderRef.current;
-    if (!loadTail || !expansions.has('bottom')) {
-      return;
-    }
-    tailLoaderRef.current = null;
-    loadTail().then(tail => setSyntaxMap(prev => prev && new Map([...prev, ...tail])));
-  }, [expansions, syntaxMap]);
 
   const gaps = useMemo(() => {
     if (isNewFile) {
@@ -440,15 +322,177 @@ export function FileBlock(props: FileBlockProps) {
     };
   }, [gapMap, getGapRemaining, loadingDirection, handleExpand, expansions]);
 
-  const total = file.additions + file.deletions;
-  const addBlocks = total > 0 ? Math.round((file.additions / total) * Math.min(5, total)) : 0;
-  const delBlocks = total > 0 ? Math.min(5, total) - addBlocks : 0;
-  const neutralBlocks = 5 - addBlocks - delBlocks;
-
   const bottomGap = gapMap.get('bottom');
   const bottomRemaining = bottomGap ? getGapRemaining(bottomGap).total : 0;
 
   const filePendingSelection = pendingSelection && pendingSelection.filePath === filePath ? pendingSelection : null;
+
+  const loadOldLines = useCallback(
+    () => queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef)),
+    [queryClient, fileContentPath, baseRef],
+  );
+
+  return (
+    <>
+      <FileFrame
+        {...props}
+        forceRenderLargeDiff={props.forceRenderLargeDiff || allFileThreads.length > 0}
+        loadOldLines={loadOldLines}
+        showTail={expansions.has('bottom')}
+        expandFile={!file.isBinary && gaps.some(gap => getGapRemaining(gap).total > 0) ? {
+          loading: loadingDirection !== null,
+          run: () => void handleExpand(gaps, 'all'),
+        } : undefined}
+        threadBadge={(fileThreads.length + orphanedThreads.length) > 0 && (
+          <span className="text-[11px] text-text-muted flex items-center gap-1">
+            <CommentIcon className="w-3 h-3" />
+            {fileThreads.length + orphanedThreads.length}
+            {orphanedThreads.length > 0 && (
+              <ThreadBadge variant="outdated" size="sm">
+                {orphanedThreads.length} outdated
+              </ThreadBadge>
+            )}
+          </span>
+        )}
+        beforeRows={
+          <OrphanedThreads
+            threads={orphanedThreads}
+            onEditComment={editComment}
+            onDeleteComment={deleteComment}
+            onDeleteThread={deleteThread}
+          />
+        }
+        renderRows={(syntaxMap, highlightLine) => (
+          <>
+            {file.hunks.map((hunk, i) => {
+              const betweenGap = i > 0 ? gapMap.get(`between-${i - 1}`) : undefined;
+              const betweenExpansion = betweenGap ? expansions.get(betweenGap.id) : undefined;
+              const topExpansion = i === 0 ? expansions.get('top') : undefined;
+
+              return (
+                <HunkWithGap
+                  key={i}
+                  hunk={hunk}
+                  viewMode={viewMode}
+                  syntaxMap={syntaxMap}
+                  expandControls={getExpandControlsForHunk(i)}
+                  topExpansionLines={i === 0 ? [...(topExpansion?.linesFromTop ?? []), ...(topExpansion?.linesFromBottom ?? [])] : undefined}
+                  gapExpansion={betweenExpansion}
+                  gapId={betweenGap?.id}
+                  highlightLine={highlightLine}
+                  threads={fileThreads}
+                  pendingSelection={filePendingSelection}
+                  currentAuthor={DEFAULT_AUTHOR}
+                  isLineSelected={isLineSelected}
+                  onLineMouseDown={handleLineMouseDown}
+                  onLineMouseEnter={handleLineMouseEnter}
+                  onCommentClick={handleCommentClick}
+                  onAddThread={addThread}
+                  onReply={addReply}
+                  onResolve={resolveThread}
+                  onUnresolve={unresolveThread}
+                  onEditComment={editComment}
+                  onDeleteComment={deleteComment}
+                  onDeleteThread={deleteThread}
+                  onCancelPending={handleCancelPending}
+                  filePath={filePath}
+                  onRevertChange={canRevert ? (h: DiffHunk, startIndex: number, endIndex: number) => setConfirmRevertChange({ hunk: h, startIndex, endIndex }) : undefined}
+                  getOriginalCode={getOriginalCode}
+                />
+              );
+            })}
+            {bottomGap && (() => {
+              const bottomExpansion = expansions.get('bottom');
+              const bottomLines = [
+                ...(bottomExpansion?.linesFromTop ?? []),
+                ...(bottomExpansion?.linesFromBottom ?? []),
+              ];
+              const bottomSyntaxMap = buildExpansionSyntaxMap(bottomLines, highlightLine, syntaxMap);
+              const bottomCommentProps = {
+                isLineSelected, onLineMouseDown: handleLineMouseDown, onLineMouseEnter: handleLineMouseEnter,
+                onCommentClick: handleCommentClick, threads: fileThreads, pendingSelection: filePendingSelection,
+                currentAuthor: DEFAULT_AUTHOR, onAddThread: addThread, onReply: addReply,
+                onResolve: resolveThread, onUnresolve: unresolveThread, onEditComment: editComment, onDeleteComment: deleteComment,
+                onDeleteThread: deleteThread, onCancelPending: handleCancelPending, filePath,
+                getOriginalCode,
+              };
+              return (
+                <tbody>
+                  {bottomExpansion?.linesFromTop && bottomExpansion.linesFromTop.length > 0 &&
+                    renderExpansionRows(bottomExpansion.linesFromTop, viewMode, 'bottom-top', bottomSyntaxMap, bottomCommentProps)}
+                  <ExpandRow
+                    position="bottom"
+                    remainingLines={bottomRemaining}
+                    loading={loadingDirection !== null}
+                    onExpand={(dir) => handleExpand([bottomGap], dir)}
+                  />
+                  {bottomExpansion?.linesFromBottom && bottomExpansion.linesFromBottom.length > 0 &&
+                    renderExpansionRows(bottomExpansion.linesFromBottom, viewMode, 'bottom-bot', bottomSyntaxMap, bottomCommentProps)}
+                </tbody>
+              );
+            })()}
+          </>
+        )}
+      />
+      {confirmRevertChange && (
+        <ConfirmDialog
+          title="Undo change"
+          message="This will undo the selected change. This cannot be undone."
+          onConfirm={() => handleRevertChange(confirmRevertChange)}
+          onCancel={() => setConfirmRevertChange(null)}
+        />
+      )}
+    </>
+  );
+}
+
+interface FileFrameOptions extends FileFrameProps {
+  loadOldLines: () => Promise<string[] | null>;
+  showTail?: boolean;
+  expandFile?: { loading: boolean; run: () => void };
+  threadBadge?: React.ReactNode;
+  beforeRows?: React.ReactNode;
+  renderRows: (
+    syntaxMap: Map<string, SyntaxToken[]> | undefined,
+    highlightLine: ((code: string) => HighlightedTokens[] | null) | undefined,
+  ) => React.ReactNode;
+}
+
+export function FileFrame({
+  file, viewMode, collapsed, onToggleCollapse, reviewed, onReviewedChange, theme,
+  highlighted, onHighlightEnd, forceRenderLargeDiff, largeDiffExpanded, onExpandLargeDiff,
+  loadOldLines, showTail, expandFile, threadBadge, beforeRows, renderRows,
+}: FileFrameOptions) {
+  const filePath = getFilePath(file);
+  const totalLines = getTotalLineCount(file);
+  const isLargeDiff = totalLines >= LARGE_DIFF_LINE_THRESHOLD;
+  const fileRef = useRef<HTMLDivElement>(null);
+  const scrollOnExpand = useRef(false);
+  const { copied: pathCopied, copy: copyPath } = useCopy();
+
+  useEffect(() => {
+    if (collapsed || !scrollOnExpand.current) return;
+    const frame = requestAnimationFrame(() => {
+      scrollOnExpand.current = false;
+      if (fileRef.current) scrollToElement(fileRef.current);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [largeDiffExpanded, collapsed]);
+
+  const handleToggleCollapse = () => {
+    scrollOnExpand.current = collapsed;
+    onToggleCollapse(filePath);
+  };
+  const showRename = file.status === 'renamed' && file.oldPath !== file.newPath;
+  const isDiffHidden = isLargeDiff && !largeDiffExpanded && !forceRenderLargeDiff;
+
+  const showCode = !collapsed && !isDiffHidden && !file.isBinary && file.hunks.length > 0;
+  const { syntaxMap, highlightLine } = useFileSyntax(showCode ? filePath : null, file, theme, loadOldLines, showTail);
+
+  const total = file.additions + file.deletions;
+  const addBlocks = total > 0 ? Math.round((file.additions / total) * Math.min(5, total)) : 0;
+  const delBlocks = total > 0 ? Math.min(5, total) - addBlocks : 0;
+  const neutralBlocks = 5 - addBlocks - delBlocks;
 
   return (
     <div
@@ -464,6 +508,7 @@ export function FileBlock(props: FileBlockProps) {
         <IconButton
           className="text-[10px] w-4 h-4 shrink-0"
           onClick={handleToggleCollapse}
+          aria-expanded={!collapsed}
           title={collapsed ? 'Expand' : 'Collapse'}
         >
           {collapsed ? '\u25b6' : '\u25bc'}
@@ -471,6 +516,7 @@ export function FileBlock(props: FileBlockProps) {
         <button
           className="font-mono text-xs truncate text-left cursor-pointer hover:text-accent transition-colors"
           onClick={handleToggleCollapse}
+          aria-expanded={!collapsed}
         >
           {showRename ? (
             <>
@@ -499,33 +545,23 @@ export function FileBlock(props: FileBlockProps) {
         )}
         {file.isBinary && <Badge className="bg-bg-tertiary text-text-muted">Binary</Badge>}
         <div className="ml-auto flex items-center gap-2.5 shrink-0">
-          {!file.isBinary && gaps.some(gap => getGapRemaining(gap).total > 0) && (
+          {expandFile && (
             <IconButton
               className="w-5 h-5 disabled:cursor-wait disabled:opacity-50"
-              disabled={loadingDirection !== null}
+              disabled={expandFile.loading}
               title="Expand whole file"
               aria-label="Expand whole file"
               onClick={() => {
                 scrollOnExpand.current = collapsed || isDiffHidden;
                 if (collapsed) onToggleCollapse(filePath);
                 onExpandLargeDiff(filePath);
-                void handleExpand(gaps, 'all');
+                expandFile.run();
               }}
             >
-              {loadingDirection ? <Spinner /> : <ChevronUpDownIcon />}
+              {expandFile.loading ? <Spinner /> : <ChevronUpDownIcon />}
             </IconButton>
           )}
-          {(fileThreads.length + orphanedThreads.length) > 0 && (
-            <span className="text-[11px] text-text-muted flex items-center gap-1">
-              <CommentIcon className="w-3 h-3" />
-              {fileThreads.length + orphanedThreads.length}
-              {orphanedThreads.length > 0 && (
-                <ThreadBadge variant="outdated" size="sm">
-                  {orphanedThreads.length} outdated
-                </ThreadBadge>
-              )}
-            </span>
-          )}
+          {threadBadge}
           <div className="flex items-center gap-1.5">
             <DiffStats additions={file.additions} deletions={file.deletions} />
             <div className="flex gap-px">
@@ -553,12 +589,7 @@ export function FileBlock(props: FileBlockProps) {
       </div>
       {!collapsed && (
         <div className="isolate">
-          <OrphanedThreads
-            threads={orphanedThreads}
-            onEditComment={editComment}
-            onDeleteComment={deleteComment}
-            onDeleteThread={deleteThread}
-          />
+          {beforeRows}
           {file.isBinary ? (
             <div className="p-4 text-center text-text-muted italic">Binary file not shown</div>
           ) : file.hunks.length === 0 ? (
@@ -597,84 +628,10 @@ export function FileBlock(props: FileBlockProps) {
                   <col />
                 </colgroup>
               )}
-              {file.hunks.map((hunk, i) => {
-                const betweenGap = i > 0 ? gapMap.get(`between-${i - 1}`) : undefined;
-                const betweenExpansion = betweenGap ? expansions.get(betweenGap.id) : undefined;
-                const topExpansion = i === 0 ? expansions.get('top') : undefined;
-
-                return (
-                  <HunkWithGap
-                    key={i}
-                    hunk={hunk}
-                    viewMode={viewMode}
-                    syntaxMap={syntaxMap}
-                    expandControls={getExpandControlsForHunk(i)}
-                    topExpansionLines={i === 0 ? [...(topExpansion?.linesFromTop ?? []), ...(topExpansion?.linesFromBottom ?? [])] : undefined}
-                    gapExpansion={betweenExpansion}
-                    gapId={betweenGap?.id}
-                    highlightLine={highlightLine}
-                    threads={fileThreads}
-                    pendingSelection={filePendingSelection}
-                    currentAuthor={DEFAULT_AUTHOR}
-                    isLineSelected={isLineSelected}
-                    onLineMouseDown={handleLineMouseDown}
-                    onLineMouseEnter={handleLineMouseEnter}
-                    onCommentClick={handleCommentClick}
-                    onAddThread={addThread}
-                    onReply={addReply}
-                    onResolve={resolveThread}
-                    onUnresolve={unresolveThread}
-                    onEditComment={editComment}
-                    onDeleteComment={deleteComment}
-                    onDeleteThread={deleteThread}
-                    onCancelPending={handleCancelPending}
-                    filePath={filePath}
-                    onRevertChange={canRevert ? (h: DiffHunk, startIndex: number, endIndex: number) => setConfirmRevertChange({ hunk: h, startIndex, endIndex }) : undefined}
-                    getOriginalCode={getOriginalCode}
-                  />
-                );
-              })}
-              {bottomGap && (() => {
-                const bottomExpansion = expansions.get('bottom');
-                const bottomLines = [
-                  ...(bottomExpansion?.linesFromTop ?? []),
-                  ...(bottomExpansion?.linesFromBottom ?? []),
-                ];
-                const bottomSyntaxMap = buildExpansionSyntaxMap(bottomLines, highlightLine, syntaxMap);
-                const bottomCommentProps = {
-                  isLineSelected, onLineMouseDown: handleLineMouseDown, onLineMouseEnter: handleLineMouseEnter,
-                  onCommentClick: handleCommentClick, threads: fileThreads, pendingSelection: filePendingSelection,
-                  currentAuthor: DEFAULT_AUTHOR, onAddThread: addThread, onReply: addReply,
-                  onResolve: resolveThread, onUnresolve: unresolveThread, onEditComment: editComment, onDeleteComment: deleteComment,
-                  onDeleteThread: deleteThread, onCancelPending: handleCancelPending, filePath,
-                  getOriginalCode,
-                };
-                return (
-                  <tbody>
-                    {bottomExpansion?.linesFromTop && bottomExpansion.linesFromTop.length > 0 &&
-                      renderExpansionRows(bottomExpansion.linesFromTop, viewMode, 'bottom-top', bottomSyntaxMap, bottomCommentProps)}
-                    <ExpandRow
-                      position="bottom"
-                      remainingLines={bottomRemaining}
-                      loading={loadingDirection !== null}
-                      onExpand={(dir) => handleExpand([bottomGap], dir)}
-                    />
-                    {bottomExpansion?.linesFromBottom && bottomExpansion.linesFromBottom.length > 0 &&
-                      renderExpansionRows(bottomExpansion.linesFromBottom, viewMode, 'bottom-bot', bottomSyntaxMap, bottomCommentProps)}
-                  </tbody>
-                );
-              })()}
+              {renderRows(syntaxMap, highlightLine)}
             </table>
           )}
         </div>
-      )}
-      {confirmRevertChange && (
-        <ConfirmDialog
-          title="Undo change"
-          message="This will undo the selected change. This cannot be undone."
-          onConfirm={() => handleRevertChange(confirmRevertChange)}
-          onCancel={() => setConfirmRevertChange(null)}
-        />
       )}
     </div>
   );

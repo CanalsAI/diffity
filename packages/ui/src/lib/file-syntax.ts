@@ -66,11 +66,16 @@ function setOldContext(map: Map<string, SyntaxToken[]>, oldLineNumber: number | 
 // hunks don't line up with the file content.
 export async function buildFileSyntaxMap(
   hunks: DiffHunk[],
-  oldLines: string[],
+  oldLines: string[] | null,
   highlight: HighlightSegment,
   isCancelled: () => boolean,
 ) {
-  const split = splitSegments(hunks, oldLines);
+  const split = oldLines === null
+    ? { segments: hunks.map(hunk => ({
+        type: firstOldLine(hunk) === 1 ? 'hunk' as const : 'partial' as const,
+        lines: hunk.lines,
+      })), tail: null }
+    : splitSegments(hunks, oldLines);
   if (!split) return null;
 
   let sliceStart = performance.now();
@@ -121,6 +126,18 @@ export async function buildFileSyntaxMap(
       continue;
     }
 
+    // A partial hunk may start inside a string. A closing delimiter mustn't
+    // change the grammar for every subsequent line.
+    if (segment.type === 'partial') {
+      for (const line of segment.lines) {
+        await yieldIfDue();
+        if (isCancelled()) return null;
+        const tokens = highlight(line.content)?.lines[0]?.tokens;
+        if (tokens) map.set(`${line.type}-${line.newLineNumber ?? line.oldLineNumber}`, tokens);
+      }
+      continue;
+    }
+
     const newSide = segment.lines.filter(line => line.type !== 'delete');
     const newResult = await tokenize(newSide.map(line => line.content), newState);
     if (!newResult) return null;
@@ -138,9 +155,10 @@ export async function buildFileSyntaxMap(
     diverged = !sameState(oldState, newState);
   }
 
+  const { tail } = split;
   const loadTail = async () => {
     const tailMap = new Map<string, SyntaxToken[]>();
-    return await addGap(split.tail, tailMap) ? tailMap : new Map<string, SyntaxToken[]>();
+    return tail && await addGap(tail, tailMap) ? tailMap : new Map<string, SyntaxToken[]>();
   };
 
   return { map, loadTail };
