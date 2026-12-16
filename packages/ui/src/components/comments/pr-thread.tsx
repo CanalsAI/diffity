@@ -66,7 +66,7 @@ function OriginalHunk({ path, patch, theme }: { path: string; patch: string; the
 }
 
 export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
-  const answer = useContext(AgentAnswers).get(thread.url);
+  const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
   const first = thread.comments[0];
@@ -108,7 +108,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         <CommentBody url={thread.url} body={isBugbot(c.author) ? c.body.replace(bugbotFooter, '') : c.body} />
       </div>)}
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
-        <div className="w-full"><PrActions thread={thread} quote={quote} clearQuote={() => setQuote(null)} /></div>
+        <div className="w-full"><PrActions thread={thread} quote={quote} setQuote={setQuote} /></div>
         <a href={thread.url} target="_blank" rel="noreferrer" className="ml-auto text-xs text-accent hover:underline">View on GitHub</a>
       </footer></>}
     </details>

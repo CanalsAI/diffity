@@ -28,7 +28,7 @@ function PrivateAnswer({ summary, earlier }: { summary: string; earlier?: boolea
 
 export function PrivateReceipt({ note }: { note: Receipt }) {
   const host = reviewHost();
-  const answer = useContext(AgentAnswers).get(note.id);
+  const answer = useContext(AgentAnswers)?.get(note.id);
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   const label = uncertain ? 'Delivery unconfirmed. Check the agent before sending again.'
     : note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
@@ -41,8 +41,8 @@ export function PrivateReceipt({ note }: { note: Receipt }) {
   </div>;
 }
 
-export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }: {
-  thread?: PublishedThread; lines?: Lines; quote?: string | null; clearQuote?: () => void;
+export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: {
+  thread?: PublishedThread; lines?: Lines; quote?: string | null; setQuote?: (text: string | null) => void;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
@@ -60,8 +60,10 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
   const client = useQueryClient();
   const { revalidate } = useRevalidator();
   const [publicStatus, setPublicStatus] = useState('');
-  const previous = useContext(AgentAnswers).get(thread?.url ?? '');
+  const answers = useContext(AgentAnswers);
+  const previous = answers?.get(thread?.url ?? '');
   const answer = previous?.version === version ? previous : undefined;
+  const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const mutationKey = ['published-action', key];
   const pending = useIsMutating({ mutationKey }) > 0;
   const bulkKey = ['address-all', answersUrl(review)];
@@ -100,12 +102,10 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
           body: JSON.stringify({ head: review.head, base: review.base, action }),
         });
         setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
-        clearQuote?.();
         if (lines) onCancel?.();
         void revalidate();
       }
-      setDraft('');
-      setMode(initialMode);
+      resetComposer();
     },
   });
   function submit(kind: 'agent' | 'github' | 'resolve') {
@@ -113,10 +113,13 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
   }
   const current = quote != null ? 'github' : mode;
   const reply = thread ? 'Reply on GitHub' : 'Post to GitHub';
-  function cancel() {
-    clearQuote?.();
+  function resetComposer() {
+    if (quote != null) return setQuote?.(null);
     setMode(initialMode);
     setDraft('');
+  }
+  function cancel() {
+    resetComposer();
     onCancel?.();
   }
   const status = <>
@@ -157,7 +160,7 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
     {previous?.summary && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {current && <label className="block text-xs font-medium">{current === 'agent' ? 'Private instructions for your workspace agent' : thread && !thread.id ? 'Reply in the PR conversation on GitHub' : reply}
       <textarea autoFocus aria-label={current === 'agent' ? 'Instructions for workspace agent' : reply} rows={3} maxLength={65536}
-        value={quote ?? draft} onChange={e => { setDraft(e.target.value); clearQuote?.(); setMode(current); }}
+        value={quote ?? draft} onChange={e => { if (quote != null) setQuote?.(e.target.value); else setDraft(e.target.value); }}
         onKeyDown={e => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -171,7 +174,7 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
         <button className={secondary} onClick={cancel}>Cancel</button>
       </> : <>
-        {thread && agent && canAddress(thread) && (!sent || reviewDraftsEnabled()) && !answer?.confirmed && <div className="flex">
+        {thread && agent && canAddress(thread) && canSend && <div className="flex">
           <button disabled={sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
             aria-label="Add instructions" disabled={sendingAll} onClick={() => setMode('agent')}>

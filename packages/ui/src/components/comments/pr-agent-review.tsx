@@ -13,7 +13,7 @@ export interface Answer {
   summary: string | null;
 }
 
-export const AgentAnswers = createContext(new Map<string, Answer>());
+export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
 
 export function AgentReview({ review, hidden, children }: {
   review: PublishedReview; hidden: boolean; children: ReactNode;
@@ -25,7 +25,7 @@ export function AgentReview({ review, hidden, children }: {
     .map(t => [t.url, conversationVersion(t)])), [review.threads]);
   const isWaiting = (answer: Answer) => answer.summary === null &&
     (answer.thread === answer.request || activeVersions.get(answer.thread) === answer.version);
-  const { data: results } = useQuery({
+  const { data: results, isPending: loadingAnswers } = useQuery({
     queryKey: [url], queryFn: ({ signal }) => apiFetch<Answer[]>(url, { signal }),
     enabled: enabled && !hidden,
     refetchInterval: query => query.state.data?.some(isWaiting) ? 3000 : false,
@@ -77,7 +77,7 @@ export function AgentReview({ review, hidden, children }: {
     return () => window.removeEventListener('message', receive);
   }, [enabled, hidden, review, threads, status, sendAll]);
 
-  return <AgentAnswers.Provider value={answers}>
+  return <AgentAnswers.Provider value={enabled && loadingAnswers ? undefined : answers}>
     {children}
     <dialog ref={dialog} className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
       <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (threads.length) sendAll(instructions); }}>
