@@ -46,28 +46,28 @@ export function createRequest(pr: string, head: string, { instructions, threads,
 }
 
 export function readRequest(id: string, number: string) {
-  const rows = getDb().prepare(`SELECT item, pr, head, branch, instructions, context, summary
+  const rows = getDb().prepare(`SELECT item, pr, head, branch, instructions, context, summary, thread
     FROM pr_requests WHERE request = ? ORDER BY item`).all(id) as {
-      item: number; pr: string; head: string; branch: string; instructions: string; context: string; summary: string | null;
+      item: number; thread: string; pr: string; head: string; branch: string; instructions: string; context: string; summary: string | null;
     }[];
   const first = rows[0];
   if (!first || first.pr.split('/').pop() !== number || first.branch !== getCurrentBranch()) {
     throw new Error('Request unavailable for this PR and checkout.');
   }
   const { pr, head, branch, instructions } = first;
-  return { pr, head, branch, instructions, threads: rows.map(({ item, context, summary }) =>
-    ({ item, thread: JSON.parse(context), previousAnswer: summary })) };
+  return { pr, head, branch, instructions, threads: rows.map(({ item, context, summary, thread }) =>
+    ({ item, thread: JSON.parse(context), previousAnswer: summary, canSuggest: thread !== id && !summary })) };
 }
 
-export function answerRequest(id: string, item: string, summary: string) {
-  if (!/^[1-9]\d*$/.test(item) || !summary.trim()) {
-    throw new Error('Expected an item and private summary.');
+export function answerRequest(id: string, item: string, summary: string, suggestion?: string) {
+  if (!/^[1-9]\d*$/.test(item) || !summary.trim() || (suggestion?.length ?? 0) > 65536) {
+    throw new Error('Expected an item, private summary and optional suggestion of at most 65,536 characters.');
   }
-  const result = getDb().prepare(`UPDATE pr_requests SET summary = ?,
+  const result = getDb().prepare(`UPDATE pr_requests SET summary = ?, suggestion = CASE WHEN thread != request THEN ? END,
     context = json_object('url', thread, 'version', json_extract(context, '$.version'),
       'observedAt', json_extract(context, '$.observedAt'))
     WHERE request = ? AND item = ? AND branch = ? AND summary IS NULL`)
-    .run(summary.trim(), id, item, getCurrentBranch());
+    .run(summary.trim(), suggestion?.trim() || null, id, item, getCurrentBranch());
   if (!result.changes) throw new Error('Unknown or already answered request item in this checkout.');
   getDb().prepare(`UPDATE pr_requests SET instructions = ''
     WHERE request = ? AND NOT EXISTS (SELECT 1 FROM pr_requests WHERE request = ? AND summary IS NULL)`).run(id, id);
@@ -84,10 +84,11 @@ interface Answer {
   version: string | null;
   confirmed: number;
   summary: string | null;
+  suggestion: string | null;
 }
 
 export function getAnswers(pr: string, head: string) {
-  const rows = getDb().prepare(`SELECT request, thread, summary, json_extract(context, '$.version') AS version,
+  const rows = getDb().prepare(`SELECT request, thread, summary, suggestion, json_extract(context, '$.version') AS version,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM pr_requests WHERE pr = ? AND branch = ? AND (thread != request OR head = ?)
       AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day')) ORDER BY rowid DESC`)
@@ -103,4 +104,31 @@ export function getAnswers(pr: string, head: string) {
 
 export function cancelRequest(pr: string, request: string) {
   getDb().prepare('DELETE FROM pr_requests WHERE pr = ? AND branch = ? AND request = ? AND summary IS NULL').run(pr, getCurrentBranch(), request);
+}
+
+export function dismissSuggestion(pr: string, request: string, thread: string) {
+  return getDb().prepare('UPDATE pr_requests SET suggestion = NULL WHERE pr = ? AND branch = ? AND request = ? AND thread = ? AND suggestion IS NOT NULL')
+    .run(pr, getCurrentBranch(), request, thread).changes;
+}
+
+// Claim the draft before calling GitHub so two tabs cannot post it concurrently.
+export async function publishSuggestion(pr: string, head: string, draft: { request: string; thread: string }, post: () => Promise<void>) {
+  const db = getDb();
+  const { request, thread } = draft;
+  const branch = getCurrentBranch();
+  const original = db.transaction(() => {
+    const row = getAnswers(pr, head).find(answer => answer.thread === thread);
+    if (row?.request !== request || !row?.suggestion) {
+      throw new Error('This draft is no longer available. Refresh the PR.');
+    }
+    dismissSuggestion(pr, request, thread);
+    return row.suggestion;
+  }).immediate();
+  try {
+    await post();
+  } catch (error) {
+    db.prepare('UPDATE pr_requests SET suggestion = ? WHERE pr = ? AND branch = ? AND request = ? AND thread = ?')
+      .run(original, pr, branch, request, thread);
+    throw error;
+  }
 }

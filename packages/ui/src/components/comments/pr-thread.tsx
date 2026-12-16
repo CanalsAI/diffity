@@ -89,7 +89,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>
         {!open && ready && <span className="shrink-0 text-xs text-accent">
-          Agent answered
+          {answer?.suggestion && !thread.isResolved ? 'Reply ready' : 'Agent answered'}
         </span>}
         {replies > 0 && <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
         {[thread.isOutdated && 'Outdated', thread.isResolved && 'Resolved'].filter(Boolean).map(label =>
