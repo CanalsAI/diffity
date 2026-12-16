@@ -17,47 +17,37 @@ interface CommentFormRowProps {
 export function CommentFormRow(props: CommentFormRowProps) {
   const { colSpan, filePath, side, startLine, endLine, focusRequest, currentAuthor, onSubmit, onCancel, viewMode } = props;
 
-  const lineLabel = startLine === endLine
-    ? `${startLine}`
-    : `${startLine} to ${endLine}`;
   const draftKey = JSON.stringify(['comment', filePath, side, startLine, endLine]);
 
-  const formContent = (
-    <div className="max-w-[700px]">
+  return (
+    <CommentRow side={side} colSpan={colSpan} viewMode={viewMode}>
       <CommentForm
         key={draftKey}
         draftKey={draftKey}
         focusRequest={focusRequest}
         onSubmit={(body) => onSubmit(filePath, side, startLine, endLine, body, currentAuthor)}
         onCancel={onCancel}
-        lineLabel={`Add a comment on line${startLine !== endLine ? 's' : ''} ${lineLabel}`}
+        lineLabel={commentLineLabel(startLine, endLine)}
       />
-    </div>
+    </CommentRow>
   );
+}
 
-  if (viewMode === 'split') {
-    return (
-      <tr>
-        {side === 'old' ? (
-          <>
-            <td colSpan={colSpan} className="px-4 py-3 bg-bg-secondary">{formContent}</td>
-            <td colSpan={colSpan} className="bg-bg-secondary"></td>
-          </>
-        ) : (
-          <>
-            <td colSpan={colSpan} className="bg-bg-secondary"></td>
-            <td colSpan={colSpan} className="px-4 py-3 bg-bg-secondary">{formContent}</td>
-          </>
-        )}
-      </tr>
-    );
-  }
+export function commentLineLabel(start: number, end: number) {
+  return start === end ? `Add a comment on line ${start}` : `Add a comment on lines ${start} to ${end}`;
+}
 
+export function CommentRow({ side, colSpan, viewMode, children }: Pick<CommentFormRowProps, 'side' | 'colSpan' | 'viewMode'> & {
+  children: React.ReactNode;
+}) {
+  const spacer = viewMode === 'split' && <td colSpan={colSpan} className="bg-bg-secondary" />;
   return (
     <tr>
+      {side === 'new' && spacer}
       <td colSpan={colSpan} className="px-4 py-3 bg-bg-secondary">
-        {formContent}
+        <div className="max-w-[700px]">{children}</div>
       </td>
+      {side === 'old' && spacer}
     </tr>
   );
 }
