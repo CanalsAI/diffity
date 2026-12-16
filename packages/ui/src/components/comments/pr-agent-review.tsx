@@ -21,14 +21,11 @@ export function AgentReview({ review, hidden, children }: {
   const enabled = reviewDraftsEnabled();
   const url = answersUrl(review);
   const client = useQueryClient();
-  const activeVersions = useMemo(() => new Map(review.threads.filter(t => !t.isResolved)
-    .map(t => [t.url, conversationVersion(t)])), [review.threads]);
-  const isWaiting = (answer: Answer) => answer.summary === null &&
-    (answer.thread === answer.request || activeVersions.get(answer.thread) === answer.version);
   const { data: results, isPending: loadingAnswers } = useQuery({
     queryKey: [url], queryFn: ({ signal }) => apiFetch<Answer[]>(url, { signal }),
     enabled: enabled && !hidden,
-    refetchInterval: query => query.state.data?.some(isWaiting) ? 3000 : false,
+    refetchInterval: ({ state }) =>
+      state.status === 'error' || state.data?.some(answer => answer.summary === null) ? 3000 : false,
   });
   const answers = useMemo(() => new Map(results?.map(a => [a.thread, a])), [results]);
   const threads = useMemo(() => results ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results]);
@@ -58,7 +55,10 @@ export function AgentReview({ review, hidden, children }: {
     if (client.isMutating(threadSends) || client.isMutating({ mutationKey: ['address-all', url] })) return;
     mutate(text);
   }, [client, threadSends, url, mutate]);
-  const waiting = results?.some(a => a.thread !== a.request && isWaiting(a));
+  const waiting = review.threads.some(thread => {
+    const answer = answers.get(thread.url);
+    return !thread.isResolved && answer?.summary === null && answer.version === conversationVersion(thread);
+  });
   const status = isPending || sendingThread ? 'Sending…' : !threads.length && waiting ? 'Waiting for agent' : '';
   useEffect(() => {
     const host = reviewHost();
