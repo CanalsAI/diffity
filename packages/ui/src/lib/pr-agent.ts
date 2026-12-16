@@ -59,6 +59,11 @@ export function canAddress(thread: PublishedThread) {
   return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
 }
 
+export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number }>) {
+  return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
+    (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
+}
+
 export function reviewDraftsEnabled() {
   const params = new URLSearchParams(location.search);
   return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
