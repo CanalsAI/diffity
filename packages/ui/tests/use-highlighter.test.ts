@@ -60,3 +60,18 @@ it.each<[BundledLanguage, BundledLanguage, string, string]>([
   expect(token?.color).toEqual(expect.any(String));
   expect(token?.color).not.toBe(fg);
 });
+
+it.each<[string, BundledLanguage | null]>([
+  ['scripts/build.cjs', 'javascript'],
+  ['src/index.mjs', 'javascript'],
+  ['src/index.CJS', 'javascript'],
+  ['src/config.cts', 'typescript'],
+  ['src/config.mts', 'typescript'],
+  ['.babelrc', 'jsonc'],
+  ['home/.zshrc', 'bash'],
+  ['ci/Jenkinsfile', 'groovy'],
+  ['assets/unknown.xyz', null],
+])('detects the language of %s as %s', async (filePath, expected) => {
+  const { getLang } = await import('../src/hooks/use-highlighter');
+  expect(getLang(filePath)).toBe(expected);
+});
