@@ -13,7 +13,7 @@ interface CommentFormProps {
 }
 
 export function CommentForm(props: CommentFormProps) {
-  const { onSubmit, onCancel, placeholder = 'Leave a comment', submitLabel = 'Comment', autoFocus = true, lineLabel, draftKey, focusRequest } = props;
+  const { onSubmit, onCancel, autoFocus = true, draftKey, focusRequest } = props;
   const [draft, setDraft, restored] = useCommentDraftState<{ body: string; focusRequest?: object } | null>(draftKey, null);
   const body = draft?.body ?? '';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -33,18 +33,39 @@ export function CommentForm(props: CommentFormProps) {
     }
   }, [autoFocus, restored, focusRequest, setDraft]);
 
-  const handleCancel = () => {
-    setDraft(null);
-    onCancel();
-  };
+  return (
+    <CommentEditor
+      textareaRef={textareaRef}
+      placeholder={props.placeholder}
+      submitLabel={props.submitLabel}
+      lineLabel={props.lineLabel}
+      body={body}
+      onChange={body => setDraft(previous => ({ ...previous, body }))}
+      onCancel={() => { setDraft(null); onCancel(); }}
+      onSubmit={text => { onSubmit(text); setDraft(null); }}
+    />
+  );
+}
 
+interface CommentEditorProps extends Omit<CommentFormProps, 'draftKey' | 'focusRequest'> {
+  body: string;
+  onChange: (body: string) => void;
+  textareaRef?: React.Ref<HTMLTextAreaElement>;
+  ariaLabel?: string;
+  maxLength?: number;
+  children?: React.ReactNode;
+}
+
+export function CommentEditor({
+  body, onChange, onCancel, onSubmit, lineLabel, textareaRef, autoFocus, ariaLabel, maxLength, children,
+  placeholder = 'Leave a comment', submitLabel = 'Comment',
+}: CommentEditorProps) {
   const handleSubmit = () => {
     const trimmed = body.trim();
     if (!trimmed) {
       return;
     }
     onSubmit(trimmed);
-    setDraft(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -55,7 +76,7 @@ export function CommentForm(props: CommentFormProps) {
     }
     if (e.key === 'Escape') {
       e.preventDefault();
-      handleCancel();
+      onCancel();
     }
   };
 
@@ -69,18 +90,22 @@ export function CommentForm(props: CommentFormProps) {
       <div className="mx-1.5 mb-0.5 rounded-md overflow-hidden">
         <textarea
           ref={textareaRef}
+          aria-label={ariaLabel}
+          autoFocus={autoFocus}
+          maxLength={maxLength}
           value={body}
-          onChange={(e) => setDraft((previous) => ({ ...previous, body: e.target.value }))}
+          onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           rows={3}
           className="w-full px-3 py-2 text-sm bg-bg text-text resize-y outline-none placeholder:text-text-muted min-h-[80px]"
         />
       </div>
-      <div className="flex items-center gap-2 px-1.5 pb-1.5">
+      <div className="flex flex-wrap items-center gap-2 px-1.5 pb-1.5">
+        {children}
         <div className="flex-1" />
         <button
-          onClick={handleCancel}
+          onClick={onCancel}
           className="px-3 py-1.5 text-xs font-medium rounded-md text-text-secondary hover:bg-hover transition-colors cursor-pointer"
         >
           Cancel
