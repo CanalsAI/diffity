@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getCurrentBranch } from '@diffity/git';
-import type { PublishedThread } from '@diffity/github';
+import { UnconfirmedComment, type PublishedThread } from '@diffity/github';
 import { getDb } from './db.js';
 
 interface RequestBody {
@@ -127,6 +127,7 @@ export async function publishSuggestion(pr: string, head: string, draft: { reque
   try {
     await post();
   } catch (error) {
+    if (error instanceof UnconfirmedComment) throw error;
     db.prepare('UPDATE pr_requests SET suggestion = ? WHERE pr = ? AND branch = ? AND request = ? AND thread = ?')
       .run(original, pr, branch, request, thread);
     throw error;

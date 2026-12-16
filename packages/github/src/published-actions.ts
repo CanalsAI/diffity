@@ -1,5 +1,11 @@
 import { publishedApi } from './published-review.js';
 
+export class UnconfirmedComment extends Error {
+  constructor() {
+    super('GitHub may have received your comment. Check the PR before posting again.');
+  }
+}
+
 export type PublishedAction =
   | { kind: 'comment'; body: string }
   | { kind: 'line'; body: string; path: string; start: number; end: number; side: 'LEFT' | 'RIGHT' }
@@ -29,6 +35,16 @@ export async function writePublishedReview(owner: string, repo: string, pr: numb
   if (!pull || head !== pull.headRefOid || base !== pull.baseRefOid) throw new Error('The PR changed. Refresh before sending.');
   if (threadAction && node?.pullRequest?.id !== pull.id) throw new Error('This thread does not belong to the PR.');
   const root = `repos/${owner}/${repo}`;
+  async function postComment(endpoint: string, body: string) {
+    try {
+      await api(endpoint, '-f', 'body=' + body);
+    } catch (error) {
+      // A lost response can mean GitHub created the comment. Only retry a definite rejection.
+      const { stderr } = error as { stderr?: string };
+      if (/\(HTTP 4(?!08)\d\d\)/.test(stderr ?? '')) throw error;
+      throw new UnconfirmedComment();
+    }
+  }
   switch (action.kind) {
     case 'resolve':
       if (node.isResolved) return;
@@ -38,11 +54,11 @@ export async function writePublishedReview(owner: string, repo: string, pr: numb
     case 'reply': {
       const id = node.comments.nodes[0]?.fullDatabaseId;
       if (!node.viewerCanReply || !/^[1-9]\d*$/.test(String(id))) throw new Error('You cannot reply to this GitHub thread.');
-      await api(root + '/pulls/' + pr + '/comments/' + id + '/replies', '-f', 'body=' + action.body);
+      await postComment(root + '/pulls/' + pr + '/comments/' + id + '/replies', action.body);
       break;
     }
     case 'comment':
-      await api(root + '/issues/' + pr + '/comments', '-f', 'body=' + action.body);
+      await postComment(root + '/issues/' + pr + '/comments', action.body);
       break;
     case 'line':
       await api(root + '/pulls/' + pr + '/comments', '-f', 'commit_id=' + head, '-f', 'body=' + action.body,
