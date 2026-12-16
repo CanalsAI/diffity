@@ -1,19 +1,15 @@
+import { ViewModeToggle, BranchBadge, DiffSummaryStats } from './toolbar-controls';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchReviewCommentCount, type GitHubDetails } from '../../lib/api';
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback } from 'react';
 import type { ParsedDiff } from '@diffity/parser';
 import { getFilePath, isWorkingTreeRef } from '../../lib/diff-utils';
-import { UnifiedViewIcon } from '../icons/unified-view-icon';
-import { SplitViewIcon } from '../icons/split-view-icon';
-import { SegmentedToggle } from '../ui/segmented-toggle';
 import { EyeIcon } from '../icons/eye-icon';
 import { EyeOffIcon } from '../icons/eye-off-icon';
 import { CollapseAllIcon } from '../icons/collapse-all-icon';
 import { ExpandAllIcon } from '../icons/expand-all-icon';
 import { KeyboardIcon } from '../icons/keyboard-icon';
-import { GitBranchIcon } from '../icons/git-branch-icon';
 import { GitHubIcon } from '../icons/github-icon';
-import { DiffStats } from '../diff/diff-stats';
 import { DiffSearchBar } from '../diff/diff-search-bar';
 import { GitHubDialog } from './github-dialog';
 import { CommentToolbarActions } from '../comments/comment-toolbar-actions';
@@ -179,32 +175,15 @@ export function Toolbar(props: ToolbarProps) {
     return formatThreadsForCopy(threads, diff, diffRef);
   }, [threads, diff, diffRef]);
 
-  const viewModeOptions = useMemo(() => [
-    { value: 'unified' as ViewMode, label: 'Unified', icon: <UnifiedViewIcon className="w-3.5 h-3.5" /> },
-    { value: 'split' as ViewMode, label: 'Split', icon: <SplitViewIcon className="w-3.5 h-3.5" /> },
-  ], []);
-
   return (
     <div className="relative z-40 flex items-center gap-3 px-4 py-1.5 bg-bg-secondary border-b border-border font-sans text-xs">
       <div className="flex items-center gap-2.5 min-w-0 shrink">
         {repoName && <span className="font-semibold text-text text-sm truncate">{repoName}</span>}
-        {branch && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-diff-hunk-bg text-diff-hunk-text rounded font-mono text-[11px] shrink-0">
-            <GitBranchIcon className="w-3 h-3" />
-            {branch}
-          </span>
-        )}
+        {branch && <BranchBadge branch={branch} />}
         {isWorkingTreeRef(diffRef) ? (
           <ChangesSelect diffRef={diffRef} viewMode={viewMode} />
         ) : description && <span className="text-text-muted truncate hidden lg:inline">{description}</span>}
-        {diff && (
-          <span className="inline-flex items-center bg-bg-tertiary rounded-md overflow-hidden text-text-muted shrink-0">
-            <span className="px-2 py-0.5">{diff.stats.filesChanged} file{diff.stats.filesChanged !== 1 ? 's' : ''} changed</span>
-            <span className="px-2 py-0.5">
-              <DiffStats additions={diff.stats.totalAdditions} deletions={diff.stats.totalDeletions} />
-            </span>
-          </span>
-        )}
+        {diff && <DiffSummaryStats diff={diff} />}
         {githubDetails && (
           <button
             onClick={() => setShowGitHub(true)}
@@ -224,7 +203,7 @@ export function Toolbar(props: ToolbarProps) {
           onNext={onSearchNext}
           onPrev={onSearchPrev}
         />
-        <SegmentedToggle options={viewModeOptions} value={viewMode} onChange={onViewModeChange} />
+        <ViewModeToggle value={viewMode} onChange={onViewModeChange} />
         {commentsEnabled && <GeneralComments threads={threads} commentActions={commentActions} />}
         <CommentToolbarActions
           threads={threads}

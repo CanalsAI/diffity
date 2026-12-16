@@ -46,7 +46,7 @@ function getTotalLineCount(file: DiffFile): number {
   return count;
 }
 
-interface FileBlockProps {
+export interface FileFrameProps {
   file: DiffFile;
   viewMode: ViewMode;
   collapsed: boolean;
@@ -54,6 +54,14 @@ interface FileBlockProps {
   reviewed: boolean;
   onReviewedChange: (path: string, reviewed: boolean) => void;
   theme: 'light' | 'dark';
+  highlighted?: boolean;
+  onHighlightEnd?: () => void;
+  forceRenderLargeDiff?: boolean;
+  largeDiffExpanded: boolean;
+  onExpandLargeDiff: (path: string) => void;
+}
+
+interface FileBlockProps extends FileFrameProps {
   baseRef?: string;
   canRevert?: boolean;
   onRevert?: () => void;
@@ -63,11 +71,6 @@ interface FileBlockProps {
   onAddThread: CommentActions['addThread'];
   pendingSelection: LineSelection | null;
   onPendingSelectionChange: (selection: LineSelection | null) => void;
-  highlighted?: boolean;
-  onHighlightEnd?: () => void;
-  forceRenderLargeDiff?: boolean;
-  largeDiffExpanded: boolean;
-  onExpandLargeDiff: (path: string) => void;
 }
 
 interface GapExpansion {
