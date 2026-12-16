@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { bulkThreads, agentMessage, sendAgent } from '../src/lib/pr-agent';
+import { addressThreads, bulkThreads, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
   url: 'https://github.com/org/repo/pull/1', title: 'Feature', branch: 'feature', fileCount: 1,
-  base: 'b', head: 'a', patch: '', threads: [],
+  base: 'b', head: 'a', revision: 'a', patch: '', threads: [],
 };
 afterEach(() => vi.unstubAllGlobals());
 
@@ -30,13 +30,18 @@ it('captures a reversed selection on the original side of a renamed file', () =>
   });
 });
 
-it('accepts only a matching receipt from the same workspace host', async () => {
+function workspace() {
   const host = 'https://diff-viewer--one.example.com';
   const parent = { postMessage: vi.fn() };
   const browser = Object.assign(new EventTarget(), { parent, setTimeout, clearTimeout });
   vi.stubGlobal('window', browser);
   vi.stubGlobal('document', { referrer: host + '/review' });
   vi.stubGlobal('location', new URL('https://1234--one.example.com/pr?workspaceAgent=1'));
+  return { host, parent, browser };
+}
+
+it('accepts only a matching receipt from the same workspace host', async () => {
+  const { host, parent, browser } = workspace();
   const send = sendAgent(review, 'Private instructions');
   const [[request, origin]] = parent.postMessage.mock.calls;
   const data = { source: 'diffity-host', kind: 'pr-agent-result', requestId: request.requestId, status: 'sent' };
@@ -52,6 +57,20 @@ it('accepts only a matching receipt from the same workspace host', async () => {
   expect(origin).toBe(host);
   expect(request).toMatchObject({ kind: 'pr-agent-request', pr: review.url, head: review.head, message: 'Private instructions' });
   await expect(send).resolves.toBe('queued');
+});
+
+it('keeps the saved request available to the agent after an unconfirmed handoff', async () => {
+  const { host, parent, browser } = workspace();
+  const save = vi.fn(async () => Response.json({ id: 'saved' }));
+  vi.stubGlobal('fetch', save);
+  parent.postMessage.mockImplementation(({ requestId }) => {
+    const data = { source: 'diffity-host', kind: 'pr-agent-result', requestId, status: 'unconfirmed' };
+    browser.dispatchEvent(Object.assign(new Event('message'), { source: parent, origin: host, data }));
+  });
+
+  const thread = { url: review.url + '#discussion_r1', comments: [{ author: 'alex', body: 'Check', at: '1' }] };
+  await expect(addressThreads(review, [thread], '')).rejects.toBeInstanceOf(UnconfirmedDelivery);
+  expect(save).toHaveBeenCalledTimes(1);
 });
 
 it('addresses open human and Bugbot threads but skips general, own, resolved and outdated comments', () => {
