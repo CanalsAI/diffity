@@ -1,24 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useRevalidator, useRouteError, useSearchParams } from 'react-router';
-import { parseDiff } from '@diffity/parser';
+import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
+import { PrThread as Thread } from '../components/comments/pr-thread';
 import type { Route } from './+types/pr';
 import { apiFetch } from '../lib/api';
 import { DiffView, type DiffViewHandle } from '../components/diff/diff-view';
+import { ChevronDownIcon } from '../components/icons/chevron-down-icon';
 import { GitHubIcon } from '../components/icons/github-icon';
 import { BranchBadge, DiffSummaryStats, ViewModeToggle } from '../components/layout/toolbar-controls';
 import { Sidebar } from '../components/layout/sidebar';
 import { ShortcutModal } from '../components/layout/shortcut-modal';
 import { DiffSearchBar } from '../components/diff/diff-search-bar';
-import { HunkWithGap } from '../components/diff/hunk-with-gap';
+import type { SyntaxToken } from '../lib/syntax-token';
+import { HunkHeader } from '../components/diff/hunk-header';
+import { renderSplitRows } from '../components/diff/hunk-block-split';
 import { useDiffControls } from '../hooks/use-diff-controls';
 import { getViewMode, saveViewMode } from '../lib/view-mode';
 import { restoreOldLines } from '../lib/file-syntax';
 import { sortFilesByTree } from '../lib/file-tree';
-import type { ViewMode } from '../lib/diff-utils';
+import { getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
+import { placeThreads } from '../lib/pr-review';
+import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 
-import type { PublishedReview } from '@diffity/github';
+import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { useReviewHost } from '../hooks/use-review-host';
 import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
@@ -38,8 +44,12 @@ function BackToCheckout() {
   return <Link className="mr-3 text-accent hover:underline" to={'/diff?' + params}>Back to checkout</Link>;
 }
 
-function FileDiff(props: FileFrameProps & { prUrl: string }) {
-  const { file, prUrl, viewMode: mode } = props;
+function FileDiff(props: FileFrameProps & {
+  prUrl: string;
+  inline: Map<Line, PublishedThread[]>;
+  fileThreads?: PublishedThread[];
+}) {
+  const { file, prUrl, viewMode: mode, inline, fileThreads } = props;
   const queryClient = useQueryClient();
   const loadOldLines = useCallback(async () => {
     const blob = file.oldBlob ?? file.newBlob;
@@ -52,11 +62,36 @@ function FileDiff(props: FileFrameProps & { prUrl: string }) {
     });
     return lines && !file.oldBlob ? restoreOldLines(file.hunks, lines) : lines;
   }, [queryClient, prUrl, file]);
+  function renderHunk(hunk: DiffHunk, tokens?: Map<string, SyntaxToken[]>) {
+    function after(line: Line) {
+      return inline.get(line)?.map(thread => {
+        const split = mode === 'split';
+        const background = getLineBg(line.type);
+        return <tr key={thread.url}>
+          {split && thread.diffSide !== 'LEFT' && <td colSpan={2} />}
+          <td colSpan={split ? 1 : 2} className={background + ' border-r border-border-muted'} />
+          <td colSpan={split ? 1 : 2} className={background + ' px-3 py-2 [&>article]:max-w-3xl'}>
+            <Thread thread={thread} />
+          </td>
+          {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
+        </tr>;
+      });
+    }
+    return <tbody key={hunk.header}><HunkHeader hunk={hunk} />
+      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', {}, after) : hunk.lines.map((line, i) => {
+        return <Fragment key={i}><DiffLine line={line}
+          syntaxTokens={tokens?.get(line.type + '-' + (line.newLineNumber ?? line.oldLineNumber))} />{after(line)}</Fragment>;
+      })}
+    </tbody>;
+  }
   return (
     <FileFrame {...props} loadOldLines={loadOldLines}
-      renderRows={tokens => file.hunks.map((hunk, index) => (
-        <HunkWithGap key={index} hunk={hunk} viewMode={mode} syntaxMap={tokens} />
-      ))}
+      beforeRows={fileThreads && (
+        <div className="border-t border-border px-3 py-2 [&>article]:max-w-3xl">
+          {fileThreads.map(thread => <Thread key={thread.url} thread={thread} />)}
+        </div>
+      )}
+      renderRows={tokens => file.hunks.map(hunk => renderHunk(hunk, tokens))}
     />
   );
 }
@@ -82,6 +117,10 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
   }, [review.patch, revision]);
   const { files } = diff;
+  const { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
+  const [openedConversation, setOpenedConversation] = useState(false);
+  const [openedEarlier, setOpenedEarlier] = useState(false);
+  const conversationCount = conversation.length + earlier.length;
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   function initialViewed() {
     try {
@@ -104,6 +143,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   }
   const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
+    filesWithComments: commentCounts,
   });
   const { reviewedFiles } = sidebarProps;
   useEffect(() => {
@@ -133,13 +173,34 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       </div>
     </header>
     {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
-    <div className="flex min-h-0 flex-1">
-      {!!files.length && <Sidebar {...sidebarProps} files={files} commentCountsByFile={new Map()}
-        onCommentedFileClick={sidebarProps.onFileClick} />}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{files.length ? (
+    <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+      {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar {...sidebarProps} files={files} commentCountsByFile={commentCounts}
+        onCommentedFileClick={path => {
+          viewProps.onActiveFileChange(path);
+          viewProps.onRestoreOpenFile(path);
+          viewport.current?.scrollToThread(null, path);
+        }} /></div>}
+      {conversationCount > 0 && <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
+        <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg px-4 text-base font-semibold hover:bg-hover [&::-webkit-details-marker]:hidden">
+          <ChevronDownIcon className="size-5 shrink-0 -rotate-90 group-open/conversation:rotate-0" />
+          Conversation ({conversationCount})
+        </summary>
+        {openedConversation && <div className="space-y-2 px-4 pb-3">
+          {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
+          {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
+            <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
+            {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
+          </details>}
+        </div>}
+      </details>}
+      <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? (
         <DiffView {...viewProps} diff={diff} viewMode={mode} theme={theme}
           positionKey={'diffity-position:pr:' + review.url}
-          renderFile={props => <FileDiff {...props} prUrl={review.url} />}
+          renderFile={props => {
+            const path = getFilePath(props.file);
+            return <FileDiff {...props} prUrl={review.url} inline={inline} fileThreads={fileThreads.get(path)}
+              forceRenderLargeDiff={props.forceRenderLargeDiff || openInlineFiles.has(path)} />;
+          }}
         />
       ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
     </div>

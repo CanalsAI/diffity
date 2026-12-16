@@ -16,7 +16,7 @@ function flashThreadElement(element: Element) {
 
 export interface DiffViewHandle {
   scrollToFile: (path: string, options?: { highlight?: boolean }) => void;
-  scrollToThread: (threadId: string, filePath: string) => void;
+  scrollToThread: (threadId: string | null, filePath: string) => void;
   scrollToLine: (fileIndex: number, lineKey: string) => void;
   savePendingPosition: () => void;
   saveCurrentPosition: () => string | null;
@@ -312,8 +312,10 @@ export function DiffView({
     },
     savePendingPosition,
     scrollToFile,
-    scrollToThread: (threadId: string, filePath: string) => {
-      const selector = `[data-thread-id="${CSS.escape(threadId)}"]`;
+    scrollToThread: (threadId: string | null, filePath: string) => {
+      const selector = threadId === null
+        ? `${fileSelector(filePath)} [data-unresolved-thread]`
+        : `[data-thread-id="${CSS.escape(threadId)}"]`;
       if (!scrollElementRef.current?.querySelector(selector)) {
         const index = diff.files.findIndex((f) => getFilePath(f) === filePath);
         if (index < 0) return;
@@ -322,7 +324,7 @@ export function DiffView({
       let requestedExpansion = false;
       const findThread = () => {
         const thread = scrollElementRef.current?.querySelector(selector);
-        if (!thread && !requestedExpansion) {
+        if (!thread && threadId !== null && !requestedExpansion) {
           const disclosure = scrollElementRef.current?.querySelector<HTMLButtonElement>(
             `button[data-collapsed-threads~="${CSS.escape(threadId)}"]`,
           );

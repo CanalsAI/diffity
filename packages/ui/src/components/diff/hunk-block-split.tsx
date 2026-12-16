@@ -162,6 +162,7 @@ export function renderSplitRows(
   syntaxMap: Map<string, SyntaxToken[]> | undefined,
   keyPrefix: string,
   props: LineRenderProps,
+  renderAfterLine?: (line: DiffLineType) => React.ReactNode,
 ): React.ReactNode[] {
   const splitRows = buildSplitRows(lines);
   const result: React.ReactNode[] = [];
@@ -198,6 +199,10 @@ export function renderSplitRows(
       </tr>
     );
 
+    if (renderAfterLine) {
+      if (leftLine) result.push(renderAfterLine(leftLine));
+      if (rightLine && rightLine !== leftLine) result.push(renderAfterLine(rightLine));
+    }
     const threadRows: React.ReactNode[] = [];
 
     if (leftNum !== null && props.threads) {

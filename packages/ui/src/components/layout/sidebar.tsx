@@ -37,6 +37,7 @@ export function Sidebar(props: SidebarProps) {
 
   const commentedFileCount = commentCountsByFile.size;
   const commentedFileCountLabel = commentedFileCount > 99 ? '99+' : String(commentedFileCount);
+  const commentFilterLabel = commentedFilesOnly ? 'Show all files' : 'Show only files with open comments';
   const countLabel = useMemo(() => {
     if (commentedFilesOnly) {
       return `${commentedFileCount}/${files.length}`;
@@ -132,15 +133,14 @@ export function Sidebar(props: SidebarProps) {
         </div>
         {commentedFileCount > 0 && (
           <button
-            className={`inline-flex items-center gap-1.5 shrink-0 h-8 px-2 rounded-md border transition-colors cursor-pointer ${
+            className={`group relative inline-flex items-center gap-1.5 shrink-0 h-8 px-2 rounded-md border transition-colors cursor-pointer ${
               commentedFilesOnly
                 ? 'border-accent bg-accent/8 text-accent'
                 : 'border-border bg-bg hover:bg-hover text-text-secondary hover:text-text'
             }`}
             onClick={() => setCommentedFilesOnly((prev) => !prev)}
-            title={commentedFilesOnly ? 'Show all files' : 'Show only files with open comments'}
             aria-pressed={commentedFilesOnly}
-            aria-label={`${commentedFilesOnly ? 'Show all files' : 'Show only files with open comments'} (${commentedFileCountLabel} files)`}
+            aria-label={`${commentFilterLabel} (${commentedFileCountLabel} ${commentedFileCount === 1 ? 'file' : 'files'})`}
           >
             <CommentIcon className="w-3.5 h-3.5" />
             <span
@@ -151,6 +151,9 @@ export function Sidebar(props: SidebarProps) {
               }`}
             >
               {commentedFileCountLabel}
+            </span>
+            <span aria-hidden="true" className="pointer-events-none invisible absolute top-full right-0 z-30 mt-1 w-max rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text shadow-md group-hover:visible group-focus-visible:visible">
+              {commentFilterLabel}
             </span>
           </button>
         )}
