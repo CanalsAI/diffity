@@ -147,7 +147,7 @@ function SplitCell(props: {
       <td
         className={cn('px-3 whitespace-pre-wrap break-all border-r border-border-muted align-top', isSelected ? 'bg-diff-comment-bg' : contentBgClass)}
         data-line-key={getLineKey(line)}
-        onMouseEnter={() => setContentHovered(true)}
+        onMouseEnter={() => { setContentHovered(true); onMouseEnter?.(); }}
         onMouseLeave={() => setContentHovered(false)}
       >
         <span className="inline">{renderContent(line, tokens)}</span>

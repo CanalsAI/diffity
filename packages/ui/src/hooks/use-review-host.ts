@@ -8,7 +8,7 @@ export function reviewHost() {
   return host;
 }
 
-export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void) {
+export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void, onPublishedPr?: (url: string | null) => void) {
   const [hidden, setHidden] = useState(false);
   const resume = useEffectEvent(refresh);
   const freeze = useEffectEvent(pause);
@@ -32,6 +32,7 @@ export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void
         freeze();
         send('position-flushed');
       }
+      if (kind === 'published-pr') onPublishedPr?.(event.data.pr);
       if (kind === 'review-shown') setHidden(false);
       if (kind === 'review-resume' && typeof requestId === 'number') {
         void resume().then(
@@ -50,7 +51,7 @@ export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void
       window.removeEventListener('message', receive);
       window.removeEventListener('pagehide', unavailable);
     };
-  }, []);
+  }, [onPublishedPr]);
 
   return hidden;
 }
