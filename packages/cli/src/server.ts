@@ -45,6 +45,7 @@ import {
   fetchDetails as fetchGitHubDetails,
   getPublishedBlob,
   getPublishedReview,
+  writePublishedReview,
   getReviewCommentCount,
   pushComments as pushGitHubComments,
   pullComments as pullGitHubComments,
@@ -465,8 +466,9 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         if (pathname === '/api/github/published-review') {
           res.removeHeader('Access-Control-Allow-Origin');
           res.setHeader('Cache-Control', 'no-store');
-          if (req.method !== 'GET' || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
-            sendError(res, 403, 'Expected a same-origin read');
+          const write = req.method === 'POST' && req.headers['x-diffity-action'] === 'github';
+          if ((!write && req.method !== 'GET') || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+            sendError(res, 403, 'Expected a same-origin review request');
             return;
           }
           const pr = url.searchParams.get('pr') ?? '';
@@ -479,6 +481,17 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const origin = githubRemote.owner + '/' + githubRemote.repo;
           if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase() && (await fetchGitHubDetails())?.prUrl !== pr) {
             sendError(res, 403, 'This PR does not belong to this checkout');
+            return;
+          }
+          if (write) {
+            try {
+              const { head, base, action } = JSON.parse(await readBody(req));
+              await writePublishedReview(owner, repo, Number(number), head, base, action);
+              sendJson(res, { ok: true });
+            } catch (err) {
+              const error = err as Error & { stderr?: string };
+              sendError(res, 400, error.stderr?.trim() || error.message);
+            }
             return;
           }
           const blob = url.searchParams.get('blob');
@@ -516,14 +529,19 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const body = JSON.parse(await readBody(req));
+          if (body.pr && (body.pr !== details.prUrl || body.head !== details.headSha)) {
+            sendError(res, 409, 'The checkout PR changed. Reopen the diff before posting.');
+            return;
+          }
           const comments = body.comments as PrComment[];
           if (!Array.isArray(comments) || comments.length === 0) {
             sendError(res, 400, 'No comments provided');
             return;
           }
+          const target = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/[1-9]\d*$/.exec(details.prUrl);
           const result = pushGitHubComments(
-            githubRemote.owner,
-            githubRemote.repo,
+            target?.[1] ?? githubRemote.owner,
+            target?.[2] ?? githubRemote.repo,
             details.prNumber,
             details.headSha,
             comments,

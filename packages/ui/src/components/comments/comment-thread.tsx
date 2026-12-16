@@ -1,3 +1,4 @@
+import { PostLocalComment } from './post-local-comment';
 import { useState, useRef, useEffect } from 'react';
 import type { CommentThread as CommentThreadType } from './types';
 import type { CommentAuthor, CommentSide } from './types';
@@ -132,13 +133,14 @@ export function CommentThread(props: CommentThreadProps) {
             {isOutdated && <ThreadBadge variant='outdated' />}
           </>
         }
-        headerRight={
+        headerRight={<>
+          <PostLocalComment thread={thread} />
           <button
             onClick={() => setIsCollapsed(true)}
             className='text-[11px] text-text-muted hover:text-text-secondary transition-colors cursor-pointer ml-2'
           >
             Collapse
-          </button>
+          </button></>
         }
       />
     </td>

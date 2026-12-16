@@ -1,4 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CommentRow } from '../components/comments/comment-form-row';
+import { CommentDraftProvider, useCommentDraftState } from '../components/comments/comment-drafts';
+import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
+import type { CommentSide } from '../components/comments/types';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useRevalidator, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
@@ -20,7 +24,7 @@ import { getViewMode, saveViewMode } from '../lib/view-mode';
 import { restoreOldLines } from '../lib/file-syntax';
 import { sortFilesByTree } from '../lib/file-tree';
 import { getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
-import { placeThreads } from '../lib/pr-review';
+import { lineNumber, selectedLines, placeThreads } from '../lib/pr-review';
 import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 
@@ -44,6 +48,9 @@ function BackToCheckout() {
   return <Link className="mr-3 text-accent hover:underline" to={'/diff?' + params}>Back to checkout</Link>;
 }
 
+type Selection = { header: string; side: CommentSide; from: number; to: number; dragging: boolean };
+type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt };
+
 function FileDiff(props: FileFrameProps & {
   prUrl: string;
   inline: Map<Line, PublishedThread[]>;
@@ -62,9 +69,44 @@ function FileDiff(props: FileFrameProps & {
     });
     return lines && !file.oldBlob ? restoreOldLines(file.hunks, lines) : lines;
   }, [queryClient, prUrl, file]);
+  const path = getFilePath(file);
+  const review = useContext(ReviewContext)!;
+  const storageKey = JSON.stringify(['pr-line-notes', review.url, review.base, review.head, path]);
+  const [notes, setNotes] = useState<LineReceipt[]>(() => {
+    try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'); } catch { return []; }
+  });
+  const [selection, select] = useCommentDraftState<Selection | null>(storageKey + ':selection', null);
+  function startSelection(header: string, side: CommentSide, n: number) {
+    const drag = new AbortController();
+    function finish() {
+      drag.abort();
+      select(s => s?.dragging ? { ...s, dragging: false } : s);
+    }
+    window.addEventListener('mouseup', finish, { capture: true, signal: drag.signal });
+    window.addEventListener('blur', finish, { signal: drag.signal });
+    select({ header, side, from: n, to: n, dragging: true });
+  }
   function renderHunk(hunk: DiffHunk, tokens?: Map<string, SyntaxToken[]>) {
+    const inRange = (n: number, side: CommentSide) => selection?.header === hunk.header && side === selection.side &&
+      n >= Math.min(selection.from, selection.to) && n <= Math.max(selection.from, selection.to);
+    const handlers = {
+      isLineSelected: inRange,
+      onLineMouseDown: (n: number, side: CommentSide) => startSelection(hunk.header, side, n),
+      onLineMouseEnter: (n: number, side: CommentSide) => {
+        if (selection?.dragging && selection.header === hunk.header && selection.side === side) {
+          select({ ...selection, to: n });
+        }
+      },
+      onCommentClick: (n: number, side: CommentSide) => select({ header: hunk.header, side, from: n, to: n, dragging: false }),
+    };
     function after(line: Line) {
-      return inline.get(line)?.map(thread => {
+      const compose = selection && !selection.dragging && selection.header === hunk.header &&
+        lineNumber(line, selection.side) === Math.max(selection.from, selection.to);
+      const anchor = compose ? selectedLines(file, hunk, selection.side, selection.from, selection.to) : null;
+      const receipts = notes.filter(({anchor}) => lineNumber(line, anchor.side) === anchor.end);
+      const threads = inline.get(line);
+      if (!anchor && !receipts.length && !threads) return null;
+      return <Fragment key={line.oldLineNumber + ':' + line.newLineNumber}>{threads?.map(thread => {
         const split = mode === 'split';
         const background = getLineBg(line.type);
         return <tr key={thread.url}>
@@ -75,11 +117,30 @@ function FileDiff(props: FileFrameProps & {
           </td>
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
-      });
+      })}
+        {receipts.map(({note, anchor}) => (
+          <CommentRow key={note.id} side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
+            <PrivateReceipt note={note} />
+          </CommentRow>
+        ))}
+        {anchor && <CommentRow side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
+          <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} onCancel={() => select(current => current === selection ? null : current)}
+            onSent={note => {
+              let previous = notes;
+              try { previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? notes; } catch {}
+              const updated = [...previous, { anchor, note }];
+              try { sessionStorage.setItem(storageKey, JSON.stringify(updated)); } catch {}
+              setNotes(updated);
+              select(current => current === selection ? null : current);
+            }} />
+        </CommentRow>}
+      </Fragment>;
     }
     return <tbody key={hunk.header}><HunkHeader hunk={hunk} />
-      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', {}, after) : hunk.lines.map((line, i) => {
-        return <Fragment key={i}><DiffLine line={line}
+      {mode === 'split' ? renderSplitRows(hunk.lines, false, tokens, 'row', handlers, after) : hunk.lines.map((line, i) => {
+        const num = selection && lineNumber(line, selection.side);
+        return <Fragment key={i}><DiffLine line={line} selectBothSides selectedSide={selection?.side}
+          isSelected={num != null && !!selection && inRange(num, selection.side)} {...handlers}
           syntaxTokens={tokens?.get(line.type + '-' + (line.newLineNumber ?? line.oldLineNumber))} />{after(line)}</Fragment>;
       })}
     </tbody>;
@@ -150,7 +211,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
   }, [viewedKey, revision, reviewedFiles]);
 
-  return <div className="flex h-screen flex-col bg-bg text-text">
+  return <CommentDraftProvider><ReviewContext.Provider value={review}><div className="flex h-screen flex-col bg-bg text-text">
     <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">
       <div className="flex min-w-0 max-w-full items-center gap-2.5">
         <h1 className="min-w-0">
@@ -180,19 +241,20 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
           viewProps.onRestoreOpenFile(path);
           viewport.current?.scrollToThread(null, path);
         }} /></div>}
-      {conversationCount > 0 && <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
+      <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
         <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg px-4 text-base font-semibold hover:bg-hover [&::-webkit-details-marker]:hidden">
           <ChevronDownIcon className="size-5 shrink-0 -rotate-90 group-open/conversation:rotate-0" />
           Conversation ({conversationCount})
         </summary>
         {openedConversation && <div className="space-y-2 px-4 pb-3">
+          <PrActions />
           {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
           {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
             <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
             {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
           </details>}
         </div>}
-      </details>}
+      </details>
       <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? (
         <DiffView {...viewProps} diff={diff} viewMode={mode} theme={theme}
           positionKey={'diffity-position:pr:' + review.url}
@@ -205,7 +267,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
     </div>
     {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
-  </div>;
+  </div></ReviewContext.Provider></CommentDraftProvider>;
 }
 
 export function ErrorBoundary() {

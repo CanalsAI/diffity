@@ -274,11 +274,11 @@ export function fetchReviewCommentCount(prNumber: number, signal: AbortSignal): 
   return apiFetch(`/api/github/review-comment-count?pr=${prNumber}`, { signal });
 }
 
-export function pushCommentsToGitHub(comments: PrCommentPayload[]): Promise<PushCommentsResult> {
+export function pushCommentsToGitHub(comments: PrCommentPayload[], target?: GitHubDetails): Promise<PushCommentsResult> {
   return apiFetch('/api/github/push-comments', {
     method: 'POST',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ comments }),
+    body: JSON.stringify({ comments, pr: target?.prUrl, head: target?.headSha }),
   });
 }
 

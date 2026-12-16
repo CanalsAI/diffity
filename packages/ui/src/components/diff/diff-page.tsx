@@ -1,3 +1,4 @@
+import { LocalPullRequest } from '../comments/post-local-comment';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useLoaderData, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -77,7 +78,8 @@ export function DiffPage() {
   const reviewsEnabled = !!info?.capabilities?.reviews;
   const sessionId = info?.sessionId ?? null;
   const canRevert = !!info?.capabilities?.revert;
-  const hidden = useReviewHost(resumeReview, pauseReview);
+  const [publishedPr, setPublishedPr] = useState<string | null>(null);
+  const hidden = useReviewHost(resumeReview, pauseReview, setPublishedPr);
   const { isStale, resetStaleness } = useDiffStaleness(refParam, !hidden && !!info?.capabilities?.staleness);
   const [githubDetails, setGithubDetails] = useState<GitHubDetails | null>(null);
 
@@ -324,7 +326,7 @@ export function DiffPage() {
   }
 
   return (
-    <div className="flex flex-col h-screen bg-bg text-text font-sans">
+    <LocalPullRequest.Provider value={publishedPr === githubDetails?.prUrl ? githubDetails : null}><div className="flex flex-col h-screen bg-bg text-text font-sans">
       <Toolbar
         viewMode={viewMode}
         onViewModeChange={setViewMode}
@@ -345,7 +347,7 @@ export function DiffPage() {
         repoName={info?.name || null}
         branch={info?.branch || null}
         description={info?.description || null}
-        githubDetails={githubDetails}
+        githubDetails={publishedPr ? null : githubDetails}
         sessionId={sessionId}
         onGitHubPulled={() => queryClient.invalidateQueries({ queryKey: ['threads'] })}
         searchQuery={search.searchQuery}
@@ -396,6 +398,6 @@ export function DiffPage() {
         ) : null}
       </div>
       {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
-    </div>
+    </div></LocalPullRequest.Provider>
   );
 }
