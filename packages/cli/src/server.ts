@@ -1,4 +1,4 @@
-import { createRequest, dismissSuggestion, getAnswers } from './pr-requests.js';
+import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, publishSuggestion } from './pr-requests.js';
 import {
   createServer,
   type IncomingMessage,
@@ -480,6 +480,10 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const [, owner, repo, number] = match;
+          if (agentHead !== null && !write) {
+            sendJson(res, getAnswers(pr));
+            return;
+          }
           const origin = githubRemote.owner + '/' + githubRemote.repo;
           if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase() && (await fetchGitHubDetails())?.prUrl !== pr) {
             sendError(res, 403, 'This PR does not belong to this checkout');
@@ -490,14 +494,12 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
               sendError(res, 400, 'Invalid reviewed commit');
               return;
             }
-            if (!write) {
-              sendJson(res, getAnswers(pr, agentHead));
-              return;
-            }
             try {
               const body = JSON.parse(await readBody(req));
-              if (body.dismiss) {
-                dismissSuggestion(pr, agentHead, body.dismiss, body.thread);
+              if (body.cancel || body.dismiss || body.delivered) {
+                if (body.cancel) cancelRequest(pr, body.cancel);
+                else if (body.delivered) confirmDelivery(pr, body.delivered);
+                else dismissSuggestion(pr, body.dismiss, body.thread);
                 sendJson(res, { ok: true });
               } else {
                 sendJson(res, createRequest(pr, agentHead, body));
@@ -509,8 +511,10 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           }
           if (write) {
             try {
-              const { head, base, action } = JSON.parse(await readBody(req));
-              await writePublishedReview(owner, repo, Number(number), head, base, action);
+              const { head, base, action, draft } = JSON.parse(await readBody(req));
+              const post = () => writePublishedReview(owner, repo, Number(number), head, base, action);
+              if (draft && (action.kind === 'reply' || action.kind === 'comment')) await publishSuggestion(pr, draft, post);
+              else await post();
               sendJson(res, { ok: true });
             } catch (err) {
               const error = err as Error & { stderr?: string };

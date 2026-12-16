@@ -86,9 +86,10 @@ function migrateDb(db: Database.Database): void {
       context TEXT NOT NULL,
       summary TEXT,
       suggestion TEXT,
+      created INTEGER NOT NULL DEFAULT (unixepoch()),
       PRIMARY KEY (request, item)
     );
-    CREATE INDEX IF NOT EXISTS pr_answers ON pr_requests(pr, head, thread);
+    CREATE INDEX IF NOT EXISTS pr_answers ON pr_requests(pr, thread);
 
     CREATE TABLE IF NOT EXISTS viewed_files (
       ref TEXT NOT NULL,
@@ -98,6 +99,11 @@ function migrateDb(db: Database.Database): void {
       PRIMARY KEY (ref, file_path)
     );
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('pr_requests') WHERE name = 'created'").get()) {
+    db.exec('ALTER TABLE pr_requests ADD COLUMN created INTEGER');
+    db.exec('UPDATE pr_requests SET created = unixepoch()');
+  }
+  db.exec("DELETE FROM pr_requests WHERE summary IS NULL AND created < unixepoch('now', '-1 day')");
 }
 
 export function closeDb(): void {

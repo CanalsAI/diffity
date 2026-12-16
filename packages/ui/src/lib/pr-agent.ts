@@ -16,6 +16,12 @@ export function agentMessage(review: PublishedReview, target: PublishedThread | 
     JSON.stringify({ pr: review.url, checkout: review.branch, reviewedCommit: review.head, ...context }, null, 2)].join('\n\n');
 }
 
+export class UnconfirmedDelivery extends Error {
+  constructor(readonly request?: string) {
+    super('Delivery unconfirmed. Check the agent before sending again.');
+  }
+}
+
 export function sendAgent(review: PublishedReview, message: string, request?: string): Promise<'sent' | 'queued'> {
   const host = reviewHost();
   if (!host || new URLSearchParams(location.search).get('workspaceAgent') !== '1') throw new Error('Open the PR from your workspace to send to its agent.');
@@ -33,19 +39,29 @@ export function sendAgent(review: PublishedReview, message: string, request?: st
       finish();
       const { status, error } = event.data;
       if (status === 'sent' || status === 'queued') resolve(status);
+      else if (status === 'unconfirmed') reject(new UnconfirmedDelivery(request));
       else reject(new Error(typeof error === 'string' ? error : 'Could not send to the workspace agent.'));
     }
     const timer = window.setTimeout(() => {
       finish();
-      reject(new Error('Delivery was not confirmed. Check the agent before sending again.'));
+      reject(new UnconfirmedDelivery(request));
     }, 45_000);
     window.addEventListener('message', receive);
     window.parent.postMessage(payload, host.origin);
   });
 }
 
-export function bulkThreads(threads: PublishedThread[]) {
-  return threads.filter(t => t.id && !t.isResolved && !t.isOutdated && !t.comments[0]?.own);
+export function conversationVersion(thread: PublishedThread) {
+  return thread.version ?? thread.comments.at(-1)?.at;
+}
+
+export function canAddress(thread: PublishedThread) {
+  return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
+}
+
+export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string; confirmed: number }>) {
+  return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
+    (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
 }
 
 export function reviewDraftsEnabled() {
@@ -65,6 +81,15 @@ export function privateAction<T>(review: PublishedReview, body: unknown) {
 }
 
 export async function addressThreads(review: PublishedReview, threads: PublishedThread[], instructions: string) {
-  const { id } = await privateAction<{ id: string }>(review, { threads, instructions });
-  return sendAgent(review, '', id);
+  const { id } = await privateAction<{ id: string }>(review, {
+    threads: threads.map(thread => ({ ...thread, version: conversationVersion(thread) })), instructions,
+  });
+  try {
+    const status = await sendAgent(review, '', id);
+    await privateAction(review, { delivered: id }).catch(() => {});
+    return status;
+  } catch (error) {
+    if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
+    throw error;
+  }
 }

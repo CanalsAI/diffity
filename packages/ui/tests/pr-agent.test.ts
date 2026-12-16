@@ -60,3 +60,22 @@ it('addresses open human and Bugbot threads but skips general, own, resolved and
   expect(bulkThreads([open, bot, { ...open, id: undefined }, { ...open, isResolved: true },
     { ...open, isOutdated: true }, { ...open, comments: [{ ...open.comments[0], own: true }] }])).toEqual([open, bot]);
 });
+
+it('excludes previously sent versions until a reviewer updates the conversation', () => {
+  const thread = { id: 'one', url: 'url', version: 'first', comments: [{ author: 'alex', body: 'Review', at: '' }] };
+  const sent = new Map([['url', { version: 'first', confirmed: 1 }]]);
+  const uncertain = new Map([['url', { version: 'first', confirmed: 0 }]]);
+  expect(bulkThreads([thread], uncertain)).toEqual([thread]);
+  expect(bulkThreads([thread], sent)).toEqual([]);
+  const updated = { ...thread, version: 'second' };
+  expect(bulkThreads([updated], sent)).toEqual([updated]);
+});
+
+it('waits for reviewer feedback after I reply to an open thread', () => {
+  const reviewer = { author: 'alex', body: 'Review', at: '1' };
+  const mine = { author: 'me', body: 'Fixed', at: '2', own: true };
+  const thread = { id: 'one', url: 'url', comments: [reviewer, mine] };
+  expect(bulkThreads([thread])).toEqual([]);
+  const updated = { ...thread, comments: [...thread.comments, { ...reviewer, at: '3' }] };
+  expect(bulkThreads([updated])).toEqual([updated]);
+});

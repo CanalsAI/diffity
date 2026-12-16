@@ -1,15 +1,21 @@
 import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PublishedReview } from '@diffity/github';
 import { reviewHost } from '../../hooks/use-review-host';
 import { apiFetch } from '../../lib/api';
-import { addressThreads, answersUrl, bulkThreads, reviewDraftsEnabled } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, addressThreads, answersUrl, bulkThreads, conversationVersion, reviewDraftsEnabled } from '../../lib/pr-agent';
 
-interface Answer {
+export interface Answer {
   request: string;
   thread: string;
-  summary: string;
+  version: string;
+  confirmed: number;
+  summary: string | null;
   suggestion: string | null;
+}
+
+export function draftKey(request: string, thread: string) {
+  return JSON.stringify(['pr-suggestion', request, thread]);
 }
 
 export const AgentAnswers = createContext(new Map<string, Answer>());
@@ -19,25 +25,37 @@ export function AgentReview({ review, hidden, children }: {
 }) {
   const enabled = reviewDraftsEnabled();
   const url = answersUrl(review);
+  const client = useQueryClient();
+  const activeVersions = useMemo(() => new Map(review.threads.filter(t => !t.isResolved)
+    .map(t => [t.url, conversationVersion(t)])), [review.threads]);
+  const isWaiting = (answer: Answer) => answer.summary === null && activeVersions.get(answer.thread) === answer.version;
   const { data: results } = useQuery({
     queryKey: [url], queryFn: ({ signal }) => apiFetch<Answer[]>(url, { signal }),
-    enabled: enabled && !hidden, refetchInterval: 3000,
+    enabled: enabled && !hidden,
+    refetchInterval: query => query.state.data?.some(isWaiting) ? 3000 : false,
   });
   const answers = useMemo(() => new Map(results?.map(a => [a.thread, a])), [results]);
-  const threads = useMemo(() => bulkThreads(review.threads), [review.threads]);
+  const threads = useMemo(() => results ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results]);
   const dialog = useRef<HTMLDialogElement>(null);
   const [instructions, setInstructions] = useState('');
-  const selection = JSON.stringify(threads.map(t => [t.id, t.comments.at(-1)?.at]));
-  const { mutate, isPending, data, error } = useMutation({
+  const { mutate, isPending, error, reset, variables } = useMutation({
     mutationKey: ['address-all', url],
-    mutationFn: async (text: string) => ({
-      selection, delivery: await addressThreads(review, threads, text.trim()),
-    }),
+    mutationFn: (text: string) => addressThreads(review, threads, text.trim()),
+    onSettled: () => client.invalidateQueries({ queryKey: [url] }),
     onSuccess: () => { dialog.current?.close(); setInstructions(''); },
     onError: () => dialog.current?.showModal(),
   });
-  const delivered = data?.selection === selection;
-  const status = isPending ? 'Sending…' : delivered ? (data.delivery === 'sent' ? 'Sent to agent' : 'Queued') : '';
+  useEffect(() => {
+    if (error instanceof UnconfirmedDelivery && results?.some(a => a.request === error.request && a.summary)) {
+      if (instructions === variables) {
+        dialog.current?.close();
+        setInstructions('');
+      }
+      reset();
+    }
+  }, [error, results, reset, instructions, variables]);
+  const waiting = results?.some(isWaiting);
+  const status = isPending ? 'Sending…' : !threads.length && waiting ? 'Waiting for agent' : '';
   useEffect(() => {
     const host = reviewHost();
     if (!enabled || !host || hidden) return;
@@ -58,16 +76,16 @@ export function AgentReview({ review, hidden, children }: {
   return <AgentAnswers.Provider value={answers}>
     {children}
     <dialog ref={dialog} className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
-      <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (!isPending) mutate(instructions); }}>
+      <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (!isPending && threads.length) mutate(instructions); }}>
         <label className="block text-sm">Private instructions for {threads.length} open {threads.length === 1 ? 'thread' : 'threads'}
-          <textarea autoFocus rows={4} className="mt-2 block w-full rounded border border-border bg-bg-secondary p-2"
+          <textarea autoFocus disabled={isPending} rows={4} className="mt-2 block w-full rounded border border-border bg-bg-secondary p-2"
             value={instructions} onChange={e => setInstructions(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
         </label>
         {error && <p role="alert" className="text-sm text-deleted">{error.message}</p>}
         <div className="flex gap-2 text-sm">
-          <button disabled={isPending} className="rounded bg-accent px-3 py-1 text-white">Send to agent</button>
-          <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
+          <button disabled={isPending || !threads.length} className="rounded bg-accent px-3 py-1 text-white">Send to agent</button>
+          <button type="button" disabled={isPending} onClick={() => dialog.current?.close()}>Cancel</button>
         </div>
       </form>
     </dialog>
