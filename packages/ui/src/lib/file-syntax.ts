@@ -21,6 +21,23 @@ export function oldLinesFromHunks(hunks: DiffHunk[]) {
   return hunks.flatMap(hunk => hunk.lines.filter(line => line.type !== 'add').map(line => line.content));
 }
 
+// For a PR preview with only the new blob, keep its unchanged gaps and
+// substitute the old side of each hunk. Never mutate the cached blob.
+export function restoreOldLines(hunks: DiffHunk[], newLines: string[]) {
+  const result: string[] = [];
+  let cursor = 0;
+  for (const hunk of hunks) {
+    const start = hunk.newCount === 0 ? hunk.newStart : hunk.newStart - 1;
+    if (start < cursor || start > newLines.length) return null;
+    while (cursor < start) result.push(newLines[cursor++]);
+    for (const line of hunk.lines) {
+      if (line.type !== 'delete' && newLines[cursor++] !== line.content) return null;
+      if (line.type !== 'add') result.push(line.content);
+    }
+  }
+  return result.concat(newLines.slice(cursor));
+}
+
 // Splits the file into the hunks and the unchanged gaps between them, plus the
 // unchanged tail. Returns null when the hunks don't line up with the file content.
 function splitSegments(hunks: DiffHunk[], oldLines: string[]) {
@@ -70,9 +87,11 @@ export async function buildFileSyntaxMap(
   highlight: HighlightSegment,
   isCancelled: () => boolean,
 ) {
-  // Without the original file, each hunk starts with a fresh grammar state.
   const split = oldLines === null
-    ? { segments: hunks.map(({ lines }) => ({ type: 'hunk' as const, lines })), tail: null }
+    ? { segments: hunks.map(hunk => ({
+        type: firstOldLine(hunk) === 1 ? 'hunk' as const : 'partial' as const,
+        lines: hunk.lines,
+      })), tail: null }
     : splitSegments(hunks, oldLines);
   if (!split) return null;
 
@@ -124,7 +143,18 @@ export async function buildFileSyntaxMap(
       continue;
     }
 
-    if (oldLines === null) newState = oldState = undefined;
+    // A partial hunk may start inside a string. A closing delimiter mustn't
+    // change the grammar for every subsequent line.
+    if (segment.type === 'partial') {
+      for (const line of segment.lines) {
+        await yieldIfDue();
+        if (isCancelled()) return null;
+        const tokens = highlight(line.content)?.lines[0]?.tokens;
+        if (tokens) map.set(`${line.type}-${line.newLineNumber ?? line.oldLineNumber}`, tokens);
+      }
+      continue;
+    }
+
     const newSide = segment.lines.filter(line => line.type !== 'delete');
     const newResult = await tokenize(newSide.map(line => line.content), newState);
     if (!newResult) return null;

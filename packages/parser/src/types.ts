@@ -37,6 +37,7 @@ export interface DiffFile {
   deletions: number;
   isBinary: boolean;
   oldBlob?: string;
+  newBlob?: string;
   oldMode?: string;
   newMode?: string;
   similarityIndex?: number;

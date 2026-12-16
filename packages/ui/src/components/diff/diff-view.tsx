@@ -125,8 +125,10 @@ export function DiffView({
     const timers: ReturnType<typeof setTimeout>[] = [];
     let observer: MutationObserver | undefined;
     let frame = 0;
-    const stop = () => {
+    const stop = (event?: Event) => {
       if (input.signal.aborted) return;
+      // The first wheel scroll can arrive before the next animation frame.
+      if (event?.type === 'wheel') restoringPosition.current = false;
       input.abort();
       observer?.disconnect();
       cancelAnimationFrame(frame);
@@ -240,6 +242,13 @@ export function DiffView({
       restoringPosition.current = false;
     };
   });
+
+  // A layout change can invalidate the saved offset without firing a scroll.
+  useEffect(() => {
+    if (!restoringPosition.current && lastRestoredPositionKey.current === positionKey) {
+      pendingPositionKey.current = positionKey;
+    }
+  }, [positionKey, viewMode, expandedLargeDiffs, collapsedFiles]);
 
   useEffect(() => {
     pendingPositionKey.current = undefined;

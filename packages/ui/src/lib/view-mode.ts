@@ -1,6 +1,16 @@
+import type { ShouldRevalidateFunctionArgs } from 'react-router';
 import type { ViewMode } from './diff-utils';
 
 const COOKIE_NAME = 'diffity-view-mode';
+
+export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  const current = new URL(currentUrl);
+  const next = new URL(nextUrl);
+  current.searchParams.delete('view');
+  next.searchParams.delete('view');
+  const viewChanged = currentUrl.searchParams.get('view') !== nextUrl.searchParams.get('view');
+  return current.href === next.href && viewChanged ? false : defaultShouldRevalidate;
+}
 
 export function getViewMode(explicit?: string | null): ViewMode {
   if (explicit === 'split' || explicit === 'unified') return explicit;
