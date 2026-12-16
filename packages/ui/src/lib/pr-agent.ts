@@ -1,3 +1,4 @@
+import { apiFetch } from './api';
 import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
@@ -15,11 +16,11 @@ export function agentMessage(review: PublishedReview, target: PublishedThread | 
     JSON.stringify({ pr: review.url, checkout: review.branch, reviewedCommit: review.head, ...context }, null, 2)].join('\n\n');
 }
 
-export function sendAgent(review: PublishedReview, message: string): Promise<'sent' | 'queued'> {
+export function sendAgent(review: PublishedReview, message: string, request?: string): Promise<'sent' | 'queued'> {
   const host = reviewHost();
   if (!host || new URLSearchParams(location.search).get('workspaceAgent') !== '1') throw new Error('Open the PR from your workspace to send to its agent.');
   const requestId = crypto.randomUUID();
-  const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message };
+  const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message, request };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 110_000) throw new Error('This conversation is too large. Select the relevant lines and send those instead.');
   return new Promise((resolve, reject) => {
     function finish() {
@@ -41,4 +42,29 @@ export function sendAgent(review: PublishedReview, message: string): Promise<'se
     window.addEventListener('message', receive);
     window.parent.postMessage(payload, host.origin);
   });
+}
+
+export function bulkThreads(threads: PublishedThread[]) {
+  return threads.filter(t => t.id && !t.isResolved && !t.isOutdated && !t.comments[0]?.own);
+}
+
+export function reviewDraftsEnabled() {
+  const params = new URLSearchParams(location.search);
+  return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
+}
+
+export function answersUrl(review: PublishedReview) {
+  return '/api/github/published-review?' + new URLSearchParams({ pr: review.url, agentHead: review.head });
+}
+
+export function privateAction<T>(review: PublishedReview, body: unknown) {
+  return apiFetch<T>(answersUrl(review), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'agent' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function addressThreads(review: PublishedReview, threads: PublishedThread[], instructions: string) {
+  const { id } = await privateAction<{ id: string }>(review, { threads, instructions });
+  return sendAgent(review, '', id);
 }

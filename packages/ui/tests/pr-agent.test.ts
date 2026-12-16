@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { agentMessage, sendAgent } from '../src/lib/pr-agent';
+import { bulkThreads, agentMessage, sendAgent } from '../src/lib/pr-agent';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
@@ -52,4 +52,11 @@ it('accepts only a matching receipt from the same workspace host', async () => {
   expect(origin).toBe(host);
   expect(request).toMatchObject({ kind: 'pr-agent-request', pr: review.url, head: review.head, message: 'Private instructions' });
   await expect(send).resolves.toBe('queued');
+});
+
+it('addresses open human and Bugbot threads but skips general, own, resolved and outdated comments', () => {
+  const open = { id: 'one', url: 'url', comments: [{ author: 'alex', body: 'Review', at: '' }] };
+  const bot = { ...open, id: 'two', comments: [{ ...open.comments[0], author: 'cursor[bot]' }] };
+  expect(bulkThreads([open, bot, { ...open, id: undefined }, { ...open, isResolved: true },
+    { ...open, isOutdated: true }, { ...open, comments: [{ ...open.comments[0], own: true }] }])).toEqual([open, bot]);
 });

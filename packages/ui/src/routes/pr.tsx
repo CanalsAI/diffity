@@ -1,3 +1,4 @@
+import { AgentReview } from '../components/comments/pr-agent-review';
 import { CommentDraftProvider } from '../components/comments/comment-drafts';
 import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
@@ -149,14 +150,16 @@ function FileDiff(props: FileFrameProps & {
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const revalidator = useRevalidator();
   const viewport = useRef<DiffViewHandle>(null);
-  useReviewHost(async () => {
+  const hidden = useReviewHost(async () => {
     await revalidator.revalidate();
     return true;
   }, () => {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();
   });
-  return <ReviewDiff key={[loaderData.url, loaderData.base, loaderData.head].join(':')} review={loaderData} viewport={viewport} />;
+  return <AgentReview review={loaderData} hidden={hidden} key={loaderData.url + ':' + loaderData.head}>
+    <ReviewDiff key={loaderData.base} review={loaderData} viewport={viewport} />
+  </AgentReview>;
 }
 
 function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {

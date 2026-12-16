@@ -1,3 +1,4 @@
+import { createRequest, dismissSuggestion, getAnswers } from './pr-requests.js';
 import {
   createServer,
   type IncomingMessage,
@@ -466,7 +467,8 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
         if (pathname === '/api/github/published-review') {
           res.removeHeader('Access-Control-Allow-Origin');
           res.setHeader('Cache-Control', 'no-store');
-          const write = req.method === 'POST' && req.headers['x-diffity-action'] === 'github';
+          const agentHead = url.searchParams.get('agentHead');
+          const write = req.method === 'POST' && req.headers['x-diffity-action'] === (agentHead !== null ? 'agent' : 'github');
           if ((!write && req.method !== 'GET') || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
             sendError(res, 403, 'Expected a same-origin review request');
             return;
@@ -481,6 +483,28 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const origin = githubRemote.owner + '/' + githubRemote.repo;
           if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase() && (await fetchGitHubDetails())?.prUrl !== pr) {
             sendError(res, 403, 'This PR does not belong to this checkout');
+            return;
+          }
+          if (agentHead !== null) {
+            if (!/^[a-f0-9]{40}$/.test(agentHead)) {
+              sendError(res, 400, 'Invalid reviewed commit');
+              return;
+            }
+            if (!write) {
+              sendJson(res, getAnswers(pr, agentHead));
+              return;
+            }
+            try {
+              const body = JSON.parse(await readBody(req));
+              if (body.dismiss) {
+                dismissSuggestion(pr, agentHead, body.dismiss, body.thread);
+                sendJson(res, { ok: true });
+              } else {
+                sendJson(res, createRequest(pr, agentHead, body));
+              }
+            } catch (error) {
+              sendError(res, 400, (error as Error).message);
+            }
             return;
           }
           if (write) {
