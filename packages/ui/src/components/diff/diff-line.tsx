@@ -49,6 +49,7 @@ export function DiffLine(props: DiffLineProps) {
   const side: CommentSide = line.type === 'delete' ? 'old' : 'new';
   const selectedSide = props.selectedSide ?? side;
   const oldGutterSide = props.selectBothSides ? 'old' : side;
+  const contentNumber = selectedSide === 'old' ? line.oldLineNumber : line.newLineNumber;
   const gutterBg = expanded ? 'bg-diff-expanded-gutter' : '';
 
   return (
@@ -74,7 +75,8 @@ export function DiffLine(props: DiffLineProps) {
       <td className={cn('w-5 min-w-5 px-1 text-center select-none align-top', getPrefixColor(line.type), isSelected && 'bg-diff-comment-bg')}>
         {getPrefix(line.type)}
       </td>
-      <td className={cn('px-3 whitespace-pre-wrap break-all', isSelected && 'bg-diff-comment-bg')} data-line-key={getLineKey(line)}>
+      <td className={cn('px-3 whitespace-pre-wrap break-all', isSelected && 'bg-diff-comment-bg')} data-line-key={getLineKey(line)}
+        onMouseEnter={props.selectBothSides && contentNumber !== null ? () => onLineMouseEnter?.(contentNumber, selectedSide) : undefined}>
         <span className="inline">{renderContent(line, syntaxTokens)}</span>
       </td>
     </tr>

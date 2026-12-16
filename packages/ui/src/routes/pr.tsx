@@ -1,4 +1,4 @@
-import { CommentDraftProvider } from '../components/comments/comment-drafts';
+import { CommentDraftProvider, useCommentDraftState } from '../components/comments/comment-drafts';
 import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
@@ -47,7 +47,7 @@ function BackToCheckout() {
   return <Link className="mr-3 text-accent hover:underline" to={'/diff?' + params}>Back to checkout</Link>;
 }
 
-type Selection = { hunk: DiffHunk; side: CommentSide; from: number; to: number; dragging: boolean };
+type Selection = { header: string; side: CommentSide; from: number; to: number; dragging: boolean };
 type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt };
 
 function FileDiff(props: FileFrameProps & {
@@ -74,24 +74,32 @@ function FileDiff(props: FileFrameProps & {
   const [notes, setNotes] = useState<LineReceipt[]>(() => {
     try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'); } catch { return []; }
   });
-  const [selection, select] = useState<Selection | null>(null);
-  useEffect(() => {
-    if (!selection?.dragging) return;
-    const finish = () => select(s => s && { ...s, dragging: false });
-    window.addEventListener('mouseup', finish);
-    return () => window.removeEventListener('mouseup', finish);
-  }, [selection?.dragging]);
+  const [selection, select] = useCommentDraftState<Selection | null>(storageKey + ':selection', null);
+  function startSelection(header: string, side: CommentSide, n: number) {
+    const drag = new AbortController();
+    function finish() {
+      drag.abort();
+      select(s => s?.dragging ? { ...s, dragging: false } : s);
+    }
+    window.addEventListener('mouseup', finish, { capture: true, signal: drag.signal });
+    window.addEventListener('blur', finish, { signal: drag.signal });
+    select({ header, side, from: n, to: n, dragging: true });
+  }
   function renderHunk(hunk: DiffHunk, tokens?: Map<string, SyntaxToken[]>) {
-    const inRange = (n: number, side: CommentSide) => selection?.hunk === hunk && side === selection.side &&
+    const inRange = (n: number, side: CommentSide) => selection?.header === hunk.header && side === selection.side &&
       n >= Math.min(selection.from, selection.to) && n <= Math.max(selection.from, selection.to);
     const handlers = {
       isLineSelected: inRange,
-      onLineMouseDown: (n: number, side: CommentSide) => select({ hunk, side, from: n, to: n, dragging: true }),
-      onLineMouseEnter: (n: number, side: CommentSide) => select(s => s?.dragging && s.hunk === hunk && s.side === side ? { ...s, to: n } : s),
-      onCommentClick: (n: number, side: CommentSide) => select({ hunk, side, from: n, to: n, dragging: false }),
+      onLineMouseDown: (n: number, side: CommentSide) => startSelection(hunk.header, side, n),
+      onLineMouseEnter: (n: number, side: CommentSide) => {
+        if (selection?.dragging && selection.header === hunk.header && selection.side === side) {
+          select({ ...selection, to: n });
+        }
+      },
+      onCommentClick: (n: number, side: CommentSide) => select({ header: hunk.header, side, from: n, to: n, dragging: false }),
     };
     function after(line: Line) {
-      const compose = selection && !selection.dragging && selection.hunk === hunk &&
+      const compose = selection && !selection.dragging && selection.header === hunk.header &&
         lineNumber(line, selection.side) === Math.max(selection.from, selection.to);
       const anchor = compose ? selectedLines(file, hunk, selection.side, selection.from, selection.to) : null;
       const receipts = notes.filter(({anchor}) => lineNumber(line, anchor.side) === anchor.end);

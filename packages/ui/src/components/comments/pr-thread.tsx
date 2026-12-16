@@ -1,6 +1,7 @@
+import { useCommentDraftState } from './comment-drafts';
 import { QuoteReplyMenu } from './quote-reply-menu';
 import { PrActions } from './pr-actions';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -63,11 +64,11 @@ function OriginalHunk({ path, patch, theme }: { path: string; patch: string; the
 }
 
 export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
-  const [quote, setQuote] = useState<string | null>(null);
+  const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
-  const [open, setOpen] = useState(!bot && !thread.isResolved);
+  const [open, setOpen] = useCommentDraftState('open:' + thread.url, !bot && !thread.isResolved);
   const article = useRef<HTMLElement>(null);
   useEffect(() => {
     const element = article.current;

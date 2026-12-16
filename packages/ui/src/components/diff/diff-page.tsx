@@ -78,7 +78,8 @@ export function DiffPage() {
   const reviewsEnabled = !!info?.capabilities?.reviews;
   const sessionId = info?.sessionId ?? null;
   const canRevert = !!info?.capabilities?.revert;
-  const hidden = useReviewHost(resumeReview, pauseReview);
+  const [publishedPr, setPublishedPr] = useState<string | null>(null);
+  const hidden = useReviewHost(resumeReview, pauseReview, setPublishedPr);
   const { isStale, resetStaleness } = useDiffStaleness(refParam, !hidden && !!info?.capabilities?.staleness);
   const [githubDetails, setGithubDetails] = useState<GitHubDetails | null>(null);
 
@@ -319,14 +320,13 @@ export function DiffPage() {
     );
   }
 
-  const publishedReview = searchParams.get('publishedReview') === '1';
   const threadsLoading = reviewsEnabled && !threadsFetched;
   if (threadsLoading) {
     return <PageLoader />;
   }
 
   return (
-    <LocalPullRequest.Provider value={publishedReview ? githubDetails : null}><div className="flex flex-col h-screen bg-bg text-text font-sans">
+    <LocalPullRequest.Provider value={publishedPr === githubDetails?.prUrl ? githubDetails : null}><div className="flex flex-col h-screen bg-bg text-text font-sans">
       <Toolbar
         viewMode={viewMode}
         onViewModeChange={setViewMode}
@@ -347,7 +347,7 @@ export function DiffPage() {
         repoName={info?.name || null}
         branch={info?.branch || null}
         description={info?.description || null}
-        githubDetails={publishedReview ? null : githubDetails}
+        githubDetails={publishedPr ? null : githubDetails}
         sessionId={sessionId}
         onGitHubPulled={() => queryClient.invalidateQueries({ queryKey: ['threads'] })}
         searchQuery={search.searchQuery}
