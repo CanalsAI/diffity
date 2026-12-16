@@ -1,5 +1,5 @@
-import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PublishedReview } from '@diffity/github';
 import { reviewHost } from '../../hooks/use-review-host';
 import { apiFetch } from '../../lib/api';
@@ -34,6 +34,10 @@ export function AgentReview({ review, hidden, children }: {
   const threads = useMemo(() => results ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results]);
   const dialog = useRef<HTMLDialogElement>(null);
   const [instructions, setInstructions] = useState('');
+  const threadSends = useMemo<MutationFilters>(() => ({
+    predicate: mutation => mutation.meta?.threadPr === review.url && mutation.state.variables === 'agent',
+  }), [review.url]);
+  const sendingThread = useIsMutating(threadSends) > 0;
   const { mutate, isPending, error, reset, variables } = useMutation({
     mutationKey: ['address-all', url],
     mutationFn: (text: string) => addressReview(review, threads, text.trim()),
@@ -50,8 +54,12 @@ export function AgentReview({ review, hidden, children }: {
       reset();
     }
   }, [error, results, reset, instructions, variables]);
+  const sendAll = useCallback((text: string) => {
+    if (client.isMutating(threadSends) || client.isMutating({ mutationKey: ['address-all', url] })) return;
+    mutate(text);
+  }, [client, threadSends, url, mutate]);
   const waiting = results?.some(a => a.thread !== a.request && isWaiting(a));
-  const status = isPending ? 'Sending…' : !threads.length && waiting ? 'Waiting for agent' : '';
+  const status = isPending || sendingThread ? 'Sending…' : !threads.length && waiting ? 'Waiting for agent' : '';
   useEffect(() => {
     const host = reviewHost();
     if (!enabled || !host || hidden) return;
@@ -62,17 +70,17 @@ export function AgentReview({ review, hidden, children }: {
           message.kind !== 'address-all' || message.pr !== pr || message.head !== head || !threads.length || status) return;
       if (dialog.current?.open) return;
       if (message.custom) dialog.current?.showModal();
-      else mutate('');
+      else sendAll('');
     }
     window.addEventListener('message', receive);
     window.parent.postMessage({ source: 'diffity', kind: 'review-bulk', pr, head, count: threads.length, status }, host.origin);
     return () => window.removeEventListener('message', receive);
-  }, [enabled, hidden, review, threads, status, mutate]);
+  }, [enabled, hidden, review, threads, status, sendAll]);
 
   return <AgentAnswers.Provider value={answers}>
     {children}
     <dialog ref={dialog} className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
-      <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (!isPending && threads.length) mutate(instructions); }}>
+      <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (threads.length) sendAll(instructions); }}>
         <label className="block text-sm">Private instructions for {threads.length} open {threads.length === 1 ? 'thread' : 'threads'}
           <textarea autoFocus disabled={isPending} rows={4} className="mt-2 block w-full rounded border border-border bg-bg-secondary p-2"
             value={instructions} onChange={e => setInstructions(e.target.value)}

@@ -64,10 +64,14 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
   const answer = previous?.version === version ? previous : undefined;
   const mutationKey = ['published-action', key];
   const pending = useIsMutating({ mutationKey }) > 0;
+  const bulkKey = ['address-all', answersUrl(review)];
+  const sendingAll = useIsMutating({ mutationKey: bulkKey }) > 0;
   const mutation = useMutation({
+    meta: { threadPr: thread && review.url },
     mutationKey, retry: false,
     mutationFn: async (kind: 'agent' | 'github' | 'resolve') => {
       if (kind === 'agent') {
+        if (thread && client.isMutating({ mutationKey: bulkKey })) return;
         const text = draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
         try {
@@ -144,7 +148,7 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
       {status}
     </fieldset>;
   }
-  return <fieldset disabled={pending} className="min-w-0 space-y-2">
+  return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
     {sent && thread && <PrivateReceipt note={answer?.confirmed && sent.status === 'unconfirmed'
       ? { ...sent, status: 'sent' } : sent} />}
     {answer && !answer.summary && !sent && <p className="text-xs text-text-secondary">
@@ -168,9 +172,9 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
         <button className={secondary} onClick={cancel}>Cancel</button>
       </> : <>
         {thread && agent && canAddress(thread) && (!sent || reviewDraftsEnabled()) && !answer?.confirmed && <div className="flex">
-          <button className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
+          <button disabled={sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
-            aria-label="Add instructions" onClick={() => setMode('agent')}>
+            aria-label="Add instructions" disabled={sendingAll} onClick={() => setMode('agent')}>
             <ChevronDownIcon />
             <span aria-hidden="true" className="pointer-events-none invisible absolute top-full left-1/2 z-30 mt-1 w-max -translate-x-1/2 rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text shadow-md group-hover/instructions:visible group-focus-visible/instructions:visible">
               Add instructions
