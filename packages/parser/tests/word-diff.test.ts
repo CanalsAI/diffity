@@ -2,6 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { computeWordDiff } from '../src/word-diff.js';
 
 describe('computeWordDiff', () => {
+  it('preserves both minified lines when a word comparison would be too large', () => {
+    const before = 'a,'.repeat(1000);
+    const after = 'b,'.repeat(1000);
+
+    expect(computeWordDiff(before, after)).toEqual([
+      { text: before, type: 'delete' }, { text: after, type: 'insert' },
+    ]);
+  });
+
   it('returns equal segment for identical lines', () => {
     const result = computeWordDiff('hello world', 'hello world');
 

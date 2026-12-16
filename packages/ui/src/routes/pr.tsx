@@ -1,0 +1,156 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation, useRevalidator, useRouteError, useSearchParams } from 'react-router';
+import { parseDiff } from '@diffity/parser';
+import type { Route } from './+types/pr';
+import { apiFetch } from '../lib/api';
+import { DiffView, type DiffViewHandle } from '../components/diff/diff-view';
+import { GitHubIcon } from '../components/icons/github-icon';
+import { BranchBadge, DiffSummaryStats, ViewModeToggle } from '../components/layout/toolbar-controls';
+import { Sidebar } from '../components/layout/sidebar';
+import { ShortcutModal } from '../components/layout/shortcut-modal';
+import { DiffSearchBar } from '../components/diff/diff-search-bar';
+import { HunkWithGap } from '../components/diff/hunk-with-gap';
+import { useDiffControls } from '../hooks/use-diff-controls';
+import { getViewMode, saveViewMode } from '../lib/view-mode';
+import { restoreOldLines } from '../lib/file-syntax';
+import { sortFilesByTree } from '../lib/file-tree';
+import type { ViewMode } from '../lib/diff-utils';
+import { useTheme } from '../hooks/use-theme';
+
+import type { PublishedReview } from '@diffity/github';
+import { useReviewHost } from '../hooks/use-review-host';
+import { useAutoCollapse } from '../hooks/use-auto-collapse';
+import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
+import { OptionsMenu } from '../components/layout/options-menu';
+
+export { shouldRevalidate } from '../lib/view-mode';
+
+export function clientLoader({ request }: Route.ClientLoaderArgs) {
+  const pr = new URL(request.url).searchParams.get('pr') ?? '';
+  return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal: request.signal });
+}
+
+function BackToCheckout() {
+  const params = new URLSearchParams(useLocation().search);
+  if (params.get('publishedReview') === '1') return null;
+  params.delete('pr');
+  return <Link className="mr-3 text-accent hover:underline" to={'/diff?' + params}>Back to checkout</Link>;
+}
+
+function FileDiff(props: FileFrameProps & { prUrl: string }) {
+  const { file, prUrl, viewMode: mode } = props;
+  const queryClient = useQueryClient();
+  const loadOldLines = useCallback(async () => {
+    const blob = file.oldBlob ?? file.newBlob;
+    if (!blob) return null;
+    const lines = await queryClient.ensureQueryData({
+      queryKey: ['published-blob', prUrl, blob],
+      staleTime: Infinity,
+      queryFn: ({ signal }) => apiFetch<string[] | null>(
+        '/api/github/published-review?' + new URLSearchParams({ pr: prUrl, blob }), { signal }),
+    });
+    return lines && !file.oldBlob ? restoreOldLines(file.hunks, lines) : lines;
+  }, [queryClient, prUrl, file]);
+  return (
+    <FileFrame {...props} loadOldLines={loadOldLines}
+      renderRows={tokens => file.hunks.map((hunk, index) => (
+        <HunkWithGap key={index} hunk={hunk} viewMode={mode} syntaxMap={tokens} />
+      ))}
+    />
+  );
+}
+
+export default function ReviewPage({ loaderData }: Route.ComponentProps) {
+  const revalidator = useRevalidator();
+  const viewport = useRef<DiffViewHandle>(null);
+  useReviewHost(async () => {
+    await revalidator.revalidate();
+    return true;
+  }, () => {
+    viewport.current?.freezeScroll();
+    viewport.current?.savePendingPosition();
+  });
+  return <ReviewDiff key={loaderData.url + ':' + loaderData.revision} review={loaderData} viewport={viewport} />;
+}
+
+function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { revision } = review;
+  const diff = useMemo(() => {
+    const parsed = parseDiff(review.patch, { includeBlobIds: true });
+    return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
+  }, [review.patch, revision]);
+  const { files } = diff;
+  const viewedKey = 'diffity:pr-viewed:' + review.url;
+  function initialViewed() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(viewedKey) ?? 'null');
+      if (saved?.revision === revision && Array.isArray(saved.paths)) return new Set<string>(saved.paths);
+    } catch {}
+    return new Set<string>();
+  }
+  const { theme, toggleTheme } = useTheme();
+  const { autoCollapse } = useAutoCollapse();
+  const [mode, setMode] = useState(() => getViewMode(searchParams.get('view')));
+  function changeMode(value: ViewMode) {
+    setMode(value);
+    saveViewMode(value);
+    if (searchParams.has('view') && searchParams.get('view') !== value) {
+      const params = new URLSearchParams(searchParams);
+      params.set('view', value);
+      setSearchParams(params, { replace: true, preventScrollReset: true });
+    }
+  }
+  const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
+    diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
+  });
+  const { reviewedFiles } = sidebarProps;
+  useEffect(() => {
+    try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
+  }, [viewedKey, revision, reviewedFiles]);
+
+  return <div className="flex h-screen flex-col bg-bg text-text">
+    <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">
+      <div className="flex min-w-0 max-w-full items-center gap-2.5">
+        <h1 className="min-w-0">
+          <a href={review.url} target="_blank" rel="noreferrer" title={review.title}
+            className="flex items-center gap-1.5 text-sm font-semibold hover:text-accent hover:underline">
+            <GitHubIcon className="size-4 shrink-0" />
+            <span className="shrink-0">{new URL(review.url).pathname.split('/')[2]} #{review.url.split('/').pop()}</span>
+            <span className="max-w-72 truncate">{review.title}</span>
+          </a>
+        </h1>
+        <BranchBadge branch={review.branch} />
+      </div>
+      <DiffSummaryStats diff={diff} />
+      <BackToCheckout />
+      <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
+        <DiffSearchBar query={search.searchQuery} onQueryChange={search.setSearchQuery} matchCount={search.searchMatches.length}
+          currentIndex={search.searchIndex} onNext={search.goToNextMatch} onPrev={search.goToPrevMatch} />
+        <ViewModeToggle value={mode} onChange={changeMode} />
+        <OptionsMenu theme={theme} onToggleTheme={toggleTheme} />
+      </div>
+    </header>
+    {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
+    <div className="flex min-h-0 flex-1">
+      {!!files.length && <Sidebar {...sidebarProps} files={files} commentCountsByFile={new Map()}
+        onCommentedFileClick={sidebarProps.onFileClick} />}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{files.length ? (
+        <DiffView {...viewProps} diff={diff} viewMode={mode} theme={theme}
+          positionKey={'diffity-position:pr:' + review.url}
+          renderFile={props => <FileDiff {...props} prUrl={review.url} />}
+        />
+      ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
+    </div>
+    {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
+  </div>;
+}
+
+export function ErrorBoundary() {
+  const error = useRouteError();
+  return <main className="p-6 text-text"><h1>Couldn’t load the pull request</h1>
+    <p>{error instanceof Error ? error.message : 'Check your workspace GitHub access and try again.'}</p>
+    <BackToCheckout />
+    <button className="mt-3 text-accent" onClick={() => location.reload()}>Try again</button></main>;
+}

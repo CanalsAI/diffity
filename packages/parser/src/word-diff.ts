@@ -84,6 +84,10 @@ export function computeWordDiff(
 
   const oldTokens = tokenize(oldLine);
   const newTokens = tokenize(newLine);
+  // Avoid a quadratic allocation for minified or generated lines.
+  if (oldTokens.length * newTokens.length > 1_000_000) {
+    return [{ text: oldLine, type: 'delete' }, { text: newLine, type: 'insert' }];
+  }
   const common = lcs(oldTokens, newTokens);
 
   const segments: WordDiffSegment[] = [];

@@ -1,4 +1,4 @@
-import { redirect, useRouteError, useNavigate, type ShouldRevalidateFunctionArgs } from "react-router";
+import { redirect, useRouteError, useNavigate } from "react-router";
 import type { Route } from "./+types/diff";
 import { queryClient } from "../lib/query-client";
 import { diffOptions } from "../queries/diff";
@@ -14,14 +14,7 @@ import { allowOneLargeDiffLoad, consumeLargeDiffLoad } from "../lib/large-diff-g
 import { fetchDiffSummary } from "../lib/api";
 import { getViewMode } from "../lib/view-mode";
 
-export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
-  const current = new URL(currentUrl);
-  const next = new URL(nextUrl);
-  current.searchParams.delete("view");
-  next.searchParams.delete("view");
-  const viewChanged = currentUrl.searchParams.get("view") !== nextUrl.searchParams.get("view");
-  return current.href === next.href && viewChanged ? false : defaultShouldRevalidate;
-}
+export { shouldRevalidate } from "../lib/view-mode";
 
 export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   const url = new URL(request.url);

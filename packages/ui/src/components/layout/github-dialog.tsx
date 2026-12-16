@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link, useLocation } from 'react-router';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { toast } from 'sonner';
@@ -26,6 +27,10 @@ interface GitHubDialogProps {
 
 export function GitHubDialog(props: GitHubDialogProps) {
   const { details, commentCount, countFailed, threads, sessionId, onPushed, onPulled, onClose } = props;
+  const params = new URLSearchParams(useLocation().search);
+  params.set('pr', details.prUrl);
+  // Older workspace frames keep checkout-level Ship It and Resolve actions above the iframe.
+  const canViewPublished = window.parent === window || params.get('publishedReview') === '1';
   const [pushing, setPushing] = useState(false);
   const [pulling, setPulling] = useState(false);
 
@@ -180,6 +185,9 @@ export function GitHubDialog(props: GitHubDialogProps) {
             )}
           </div>
 
+          {canViewPublished && <Link to={'/pr?' + params} className="block rounded-lg bg-bg-secondary py-2 text-center text-sm font-medium text-accent hover:bg-hover">
+            View published PR
+          </Link>}
           <a
             href={details.prUrl}
             target="_blank"
