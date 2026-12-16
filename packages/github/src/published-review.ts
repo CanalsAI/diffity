@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -7,6 +8,36 @@ export async function publishedApi(...args: string[]) {
     timeout: 45_000, maxBuffer: 32 * 1024 * 1024,
   });
   return stdout;
+}
+
+interface PullFile {
+  filename: string; sha: string; previous_filename?: string; status: string; patch?: string;
+}
+
+async function readPatch(endpoint: string, read: typeof publishedApi) {
+  try {
+    return await read('-H', 'Accept: application/vnd.github.diff', endpoint);
+  } catch (error) {
+    // gh writes GitHub's structured diff-limit error to stdout.
+    const { stdout } = error as { stdout?: string };
+    if (!stdout || !/"code"\s*:\s*"too_large"|diff exceeded the maximum/i.test(stdout)) throw error;
+  }
+
+  // Keep the preview bounded. GitHub can omit individual patches, too.
+  const files: PullFile[] = JSON.parse(await read(endpoint + '/files?per_page=100'));
+  const patches: string[] = [];
+  for (const { filename, sha, previous_filename, status, patch } of files) {
+    if (!patch) continue;
+    const from = previous_filename ?? filename;
+    const header = [`diff --git ${JSON.stringify('a/' + from)} ${JSON.stringify('b/' + filename)}`];
+    // The files endpoint only provides the new blob for edits and renames.
+    if (sha && status !== 'added' && status !== 'removed') header.push(`index 0000000..${sha}`);
+    if (status === 'added') header.push('--- /dev/null');
+    if (status === 'removed') header.push('+++ /dev/null');
+    if (status === 'renamed') header.push('rename from ' + JSON.stringify(from), 'rename to ' + JSON.stringify(filename));
+    patches.push(...header, patch);
+  }
+  return patches.join('\n');
 }
 
 interface Entry {
@@ -76,7 +107,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   }
   const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
   const [patch, comments, reviews, threads] = await Promise.all([
-    read('-H', 'Accept: application/vnd.github.diff', endpoint),
+    readPatch(endpoint, read),
     all('comments', snapshot.comments), all('reviews', snapshot.reviews), all('reviewThreads', snapshot.reviewThreads),
   ]);
   const format = (c: Entry, at = c.createdAt) => ({ author: c.author?.login ?? null, body: c.body, own: c.viewerDidAuthor, at });
@@ -101,7 +132,9 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   if (snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
     throw new Error('The PR changed while loading. Try again to read the latest revision.');
   }
-  return { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
+  // The target branch can advance without changing the PR's diff.
+  const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
+  return { revision, url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
     head: snapshot.headRefOid, base: snapshot.baseRefOid, patch,
     threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
 }

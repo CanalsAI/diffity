@@ -4,7 +4,7 @@ import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../compo
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation, useRevalidator, useRouteError } from 'react-router';
+import { Link, useLocation, useRevalidator, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
 import { PrThread as Thread } from '../components/comments/pr-thread';
 import type { Route } from './+types/pr';
@@ -21,6 +21,7 @@ import { HunkHeader } from '../components/diff/hunk-header';
 import { renderSplitRows } from '../components/diff/hunk-block-split';
 import { useDiffControls } from '../hooks/use-diff-controls';
 import { getViewMode, saveViewMode } from '../lib/view-mode';
+import { restoreOldLines } from '../lib/file-syntax';
 import { sortFilesByTree } from '../lib/file-tree';
 import { getFilePath, getLineBg, type ViewMode } from '../lib/diff-utils';
 import { lineNumber, selectedLines, placeThreads } from '../lib/pr-review';
@@ -32,6 +33,8 @@ import { useReviewHost } from '../hooks/use-review-host';
 import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
 import { OptionsMenu } from '../components/layout/options-menu';
+
+export { shouldRevalidate } from '../lib/view-mode';
 
 export function clientLoader({ request }: Route.ClientLoaderArgs) {
   const pr = new URL(request.url).searchParams.get('pr') ?? '';
@@ -55,16 +58,17 @@ function FileDiff(props: FileFrameProps & {
 }) {
   const { file, prUrl, viewMode: mode, inline, fileThreads } = props;
   const queryClient = useQueryClient();
-  const blob = file.oldBlob;
-  const loadOldLines = useCallback(() => {
-    if (!blob) return Promise.resolve(null);
-    return queryClient.ensureQueryData({
+  const loadOldLines = useCallback(async () => {
+    const blob = file.oldBlob ?? file.newBlob;
+    if (!blob) return null;
+    const lines = await queryClient.ensureQueryData({
       queryKey: ['published-blob', prUrl, blob],
       staleTime: Infinity,
       queryFn: ({ signal }) => apiFetch<string[] | null>(
         '/api/github/published-review?' + new URLSearchParams({ pr: prUrl, blob }), { signal }),
     });
-  }, [queryClient, prUrl, blob]);
+    return lines && !file.oldBlob ? restoreOldLines(file.hunks, lines) : lines;
+  }, [queryClient, prUrl, file]);
   const path = getFilePath(file);
   const review = useContext(ReviewContext)!;
   const storageKey = JSON.stringify(['pr-line-notes', review.url, review.base, review.head, path]);
@@ -158,13 +162,13 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.savePendingPosition();
   });
   return <AgentReview review={loaderData} hidden={hidden} key={loaderData.url + ':' + loaderData.head}>
-    <ReviewDiff key={loaderData.base} review={loaderData} viewport={viewport} />
+    <ReviewDiff key={loaderData.revision} review={loaderData} viewport={viewport} />
   </AgentReview>;
 }
 
 function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {
-  const { search: searchParams } = useLocation();
-  const revision = review.base + ':' + review.head;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { revision } = review;
   const diff = useMemo(() => {
     const parsed = parseDiff(review.patch, { includeBlobIds: true });
     return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
@@ -184,10 +188,15 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
   }
   const { theme, toggleTheme } = useTheme();
   const { autoCollapse } = useAutoCollapse();
-  const [mode, setMode] = useState(() => getViewMode(new URLSearchParams(searchParams).get('view')));
+  const [mode, setMode] = useState(() => getViewMode(searchParams.get('view')));
   function changeMode(value: ViewMode) {
     setMode(value);
     saveViewMode(value);
+    if (searchParams.has('view') && searchParams.get('view') !== value) {
+      const params = new URLSearchParams(searchParams);
+      params.set('view', value);
+      setSearchParams(params, { replace: true, preventScrollReset: true });
+    }
   }
   const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
@@ -220,7 +229,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         <OptionsMenu theme={theme} onToggleTheme={toggleTheme} />
       </div>
     </header>
-    {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent">View on GitHub</a></p>}
+    {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
     <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
       {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar {...sidebarProps} files={files} commentCountsByFile={commentCounts}
         onCommentedFileClick={path => {
@@ -251,7 +260,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
               forceRenderLargeDiff={props.forceRenderLargeDiff || openInlineFiles.has(path)} />;
           }}
         />
-      ) : <p role="status" className="p-4">No changed files.</p>}</div>
+      ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
     </div>
     {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
   </div></ReviewContext.Provider></CommentDraftProvider>;

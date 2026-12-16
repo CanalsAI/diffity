@@ -42,7 +42,7 @@ function CommentCode({ children, className }: { children?: React.ReactNode; clas
 
 function CommentBody({ body, url }: { body: string; url: string }) {
   return <div className="max-w-[82ch] space-y-2.5 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:text-text-secondary break-words text-sm leading-relaxed [&_a]:text-accent [&_a:hover]:underline [&_code]:rounded [&_code]:bg-bg-secondary [&_code]:px-1 [&_code]:font-mono [&_h3]:text-base [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:my-2 [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:bg-bg-secondary [&_pre]:p-3 [&_pre_code]:px-0 [&_summary]:cursor-pointer [&_sup]:align-baseline [&_sup]:text-xs [&_sup]:text-text-muted [&_ul]:list-disc [&_ul]:pl-5">
-    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]} allowedElements={[...inlineTags, 'a', 'img', 'div', 'span', 'picture']}
+    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]} unwrapDisallowed allowedElements={[...inlineTags, 'a', 'img', 'div', 'span', 'picture']}
       components={{ ...elements, code: CommentCode, div: ({ children }) => <div>{children}</div>, span: ({ children }) => <>{children}</>,
         picture: ({ children }) => <span className="mr-2 inline-block rounded-md border border-border px-2 py-0.5 text-xs font-medium">{children}</span>,
         a: ({ href, children }) => <a href={href && URL.canParse(href, url) ? new URL(href, url).href : undefined} target="_blank" rel="noreferrer"><InsideLink.Provider value>{children}</InsideLink.Provider></a>,
