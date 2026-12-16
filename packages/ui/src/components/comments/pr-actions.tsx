@@ -3,9 +3,12 @@ import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-quer
 import { useRevalidator } from 'react-router';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
+import { ChevronDownIcon } from '../icons/chevron-down-icon';
 import { AgentAnswers } from './pr-agent-review';
 import { UnconfirmedDelivery, canAddress, conversationVersion, addressReview, answersUrl, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
+import { CommentEditor } from './comment-form';
+import { commentLineLabel } from './comment-form-row';
 import { CommentBubble } from './comment-bubble';
 import { DEFAULT_AUTHOR, type Comment } from './types';
 import { useCommentDraftState } from './comment-drafts';
@@ -112,6 +115,35 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
     setDraft('');
     onCancel?.();
   }
+  const status = <>
+    {pending && <p role="status" className="text-xs">Sending…</p>}
+    {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
+    {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
+  </>;
+  if (lines && current) {
+    return <fieldset disabled={pending} className="min-w-0 space-y-2">
+      <CommentEditor
+        key={current}
+        autoFocus
+        maxLength={65536}
+        lineLabel={commentLineLabel(lines.start, lines.end)}
+        ariaLabel={current === 'agent' ? 'Instructions for workspace agent' : reply}
+        placeholder={current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
+        submitLabel={current === 'agent' ? 'Send to agent' : reply}
+        body={draft}
+        onChange={setDraft}
+        onSubmit={() => submit(current)}
+        onCancel={cancel}
+      >
+        {agent && !draft.trim() && (
+          <button className={secondary} onClick={() => setMode(current === 'agent' ? 'github' : 'agent')}>
+            {current === 'agent' ? 'Write on GitHub instead' : 'Ask agent privately'}
+          </button>
+        )}
+      </CommentEditor>
+      {status}
+    </fieldset>;
+  }
   return <fieldset disabled={pending} className="min-w-0 space-y-2">
     {sent && thread && <PrivateReceipt note={answer?.confirmed && sent.status === 'unconfirmed'
       ? { ...sent, status: 'sent' } : sent} />}
@@ -133,18 +165,22 @@ export function PrActions({ thread, lines, quote, clearQuote, onSent, onCancel }
       {current ? <>
         <button className={primary} disabled={!(quote ?? draft).trim() && !(current === 'agent' && thread)}
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
-        {lines && agent && !draft.trim() && <button className={secondary} onClick={() => setMode(current === 'agent' ? 'github' : 'agent')}>{current === 'agent' ? 'Write on GitHub instead' : 'Ask agent privately'}</button>}
         <button className={secondary} onClick={cancel}>Cancel</button>
       </> : <>
-        {thread && agent && canAddress(thread) && (!sent || reviewDraftsEnabled()) && !answer?.confirmed && <>
-          <button className={primary} onClick={() => submit('agent')}>Address with agent</button>
-          <button className={secondary} onClick={() => setMode('agent')}>Add instructions</button></>}
+        {thread && agent && canAddress(thread) && (!sent || reviewDraftsEnabled()) && !answer?.confirmed && <div className="flex">
+          <button className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
+          <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
+            aria-label="Add instructions" onClick={() => setMode('agent')}>
+            <ChevronDownIcon />
+            <span aria-hidden="true" className="pointer-events-none invisible absolute top-full left-1/2 z-30 mt-1 w-max -translate-x-1/2 rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text shadow-md group-hover/instructions:visible group-focus-visible/instructions:visible">
+              Add instructions
+            </span>
+          </button>
+        </div>}
         {(!thread?.id || thread.viewerCanReply) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
       </>}
     </div>
-    {pending && <p role="status" className="text-xs">Sending…</p>}
-    {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
-    {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
+    {status}
   </fieldset>;
 }

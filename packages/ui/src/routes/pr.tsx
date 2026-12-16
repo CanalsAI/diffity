@@ -1,4 +1,5 @@
 import { AgentReview } from '../components/comments/pr-agent-review';
+import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftProvider, useCommentDraftState } from '../components/comments/comment-drafts';
 import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
@@ -118,24 +119,22 @@ function FileDiff(props: FileFrameProps & {
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
       })}
-        {receipts.map(({note, anchor}) => <tr key={note.id}>
-          {mode === 'split' && anchor.side === 'new' && <td colSpan={2} />}
-          <td colSpan={mode === 'split' ? 2 : 4} className="px-4 py-2"><PrivateReceipt note={note} /></td>
-          {mode === 'split' && anchor.side === 'old' && <td colSpan={2} />}
-        </tr>)}
-        {anchor && <tr>{mode === 'split' && anchor.side === 'new' && <td colSpan={2} />}
-          <td colSpan={mode === 'split' ? 2 : 4} className="bg-bg-secondary px-4 py-2">
-            <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} onCancel={() => select(current => current === selection ? null : current)}
-              onSent={note => {
-                let previous = notes;
-                try { previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? notes; } catch {}
-                const updated = [...previous, { anchor, note }];
-                try { sessionStorage.setItem(storageKey, JSON.stringify(updated)); } catch {}
-                setNotes(updated);
-                select(current => current === selection ? null : current);
-              }} /></td>
-          {mode === 'split' && anchor.side === 'old' && <td colSpan={2} />}
-        </tr>}
+        {receipts.map(({note, anchor}) => (
+          <CommentRow key={note.id} side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
+            <PrivateReceipt note={note} />
+          </CommentRow>
+        ))}
+        {anchor && <CommentRow side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
+          <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} onCancel={() => select(current => current === selection ? null : current)}
+            onSent={note => {
+              let previous = notes;
+              try { previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? notes; } catch {}
+              const updated = [...previous, { anchor, note }];
+              try { sessionStorage.setItem(storageKey, JSON.stringify(updated)); } catch {}
+              setNotes(updated);
+              select(current => current === selection ? null : current);
+            }} />
+        </CommentRow>}
       </Fragment>;
     }
     return <tbody key={hunk.header}><HunkHeader hunk={hunk} />
