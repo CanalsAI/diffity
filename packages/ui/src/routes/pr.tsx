@@ -42,9 +42,9 @@ function fetchReview(pr: string, signal: AbortSignal) {
   return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal });
 }
 
-export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+export function clientLoader({ request }: Route.ClientLoaderArgs) {
   const pr = new URL(request.url).searchParams.get('pr') ?? '';
-  return { review: await fetchReview(pr, request.signal), loadedAt: Date.now() };
+  return fetchReview(pr, request.signal);
 }
 
 function BackToCheckout() {
@@ -166,12 +166,11 @@ function FileDiff(props: FileFrameProps & {
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const viewport = useRef<DiffViewHandle>(null);
   const { data: review, refetch, error } = useQuery({
-    queryKey: ['published-review', loaderData.review.url, loaderData.loadedAt],
-    initialData: loaderData.review, enabled: false, gcTime: 0,
+    queryKey: ['published-review', loaderData.url],
+    initialData: loaderData, staleTime: Infinity, gcTime: 0,
     queryFn: async ({ signal }): Promise<PublishedReview> => {
-      const next = await fetchReview(loaderData.review.url, signal);
-      // A new revision remounts the diff. Check for drafts even in files scrolled out of view.
-      if ([...drafts.keys()].some(key => key.endsWith(':draft') || key.endsWith(':selection') || key.startsWith('quote:'))) {
+      const next = await fetchReview(loaderData.url, signal);
+      if (next.revision !== review.revision && hasDraft()) {
         throw new Error('Send or cancel your draft before refreshing the PR.');
       }
       viewport.current?.savePendingPosition();
@@ -179,9 +178,14 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     },
   });
   const drafts = useMemo(() => new Map<string, unknown>(), [review.url, review.revision]);
+  function hasDraft(): boolean {
+    // The draft map also covers files currently scrolled out of view.
+    return [...drafts.keys()].some(key => key.endsWith(':draft') || key.endsWith(':selection') || key.startsWith('quote:'));
+  }
   const hidden = useReviewHost(async () => {
-    await refetch();
-    return true;
+    const result = await refetch();
+    // Returning false makes Devspaces replace the frame, discarding unsent text.
+    return result.isSuccess || hasDraft();
   }, () => {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();

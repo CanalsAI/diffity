@@ -1,6 +1,5 @@
 import { createContext, useContext, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useRevalidator } from 'react-router';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
@@ -58,7 +57,6 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   });
   const sent = receipt?.key === receiptKey ? receipt.note : null;
   const client = useQueryClient();
-  const { revalidate } = useRevalidator();
   const [publicStatus, setPublicStatus] = useState('');
   const answers = useContext(AgentAnswers);
   const previous = answers?.get(thread?.url ?? '');
@@ -103,7 +101,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
         });
         setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
         if (lines) onCancel?.();
-        void revalidate();
+        void client.invalidateQueries({ queryKey: ['published-review', review.url] });
       }
       resetComposer();
     },
