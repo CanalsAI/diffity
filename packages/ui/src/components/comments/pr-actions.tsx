@@ -16,7 +16,7 @@ import { useCommentDraftState } from './comment-drafts';
 export const ReviewContext = createContext<PublishedReview | null>(null);
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
 const primary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
-type Action = 'agent' | 'github' | 'resolve' | 'reply-resolve' | 'dismiss';
+type Action = 'agent' | 'github' | 'resolve' | 'dismiss';
 type Mode = 'agent' | 'github' | null;
 export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
 
@@ -67,7 +67,6 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
-  const canResolve = thread?.id && thread.viewerCanResolve && !thread.isResolved;
   const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
     (!thread?.id || thread.viewerCanReply) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ version?: string; text: string } | null>(key + ':edit', null);
@@ -89,14 +88,6 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     setDismissed(answer.request);
     setEdit(null);
     void client.invalidateQueries({ queryKey: [answersUrl(review)] });
-  }
-  function publish(action: PublishedAction) {
-    const draft = suggested && answer && action.kind !== 'resolve'
-      ? { request: answer.request, thread: answer.thread } : undefined;
-    return apiFetch<void>('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
-      body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
-    });
   }
   const mutationKey = ['published-action', key];
   const pending = useIsMutating({ mutationKey }) > 0;
@@ -131,17 +122,13 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
         else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
         else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
         else action = { kind: 'comment', body };
-        await publish(action);
+        const draft = suggested && answer ? { request: answer.request, thread: answer.thread } : undefined;
+        await apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
+          body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
+        });
         setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
         if (suggested) await dismiss(true);
-        if (kind === 'reply-resolve') {
-          try {
-            await publish({ kind: 'resolve', thread: thread!.id! });
-            setPublicStatus('Replied and resolved on GitHub');
-          } catch {
-            setPublicStatus('Reply posted. Resolution failed. Retry with Resolve on GitHub.');
-          }
-        }
         if (lines) onCancel?.();
         void revalidate();
       }
@@ -218,13 +205,8 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     </label>}
     <div className="flex flex-wrap gap-2">
       {current ? <>
-        <button className={primary + (suggested && canResolve ? ' rounded-r-none' : '')} disabled={!text.trim() && !(current === 'agent' && thread)}
+        <button className={primary} disabled={!text.trim() && !(current === 'agent' && thread)}
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
-        {suggested && canResolve && <details className="relative -ml-2">
-          <summary aria-label="More reply options" className={primary + ' cursor-pointer list-none rounded-l-none border-l border-white/40'}><ChevronDownIcon /></summary>
-          <button className={secondary + ' absolute bottom-full right-0 z-10 whitespace-nowrap bg-bg'} disabled={!text.trim()}
-            onClick={() => submit('reply-resolve')}>Reply and resolve</button>
-        </details>}
         {suggested ? <button className={secondary} onClick={() => submit('dismiss')}>Dismiss</button>
           : <button className={secondary} onClick={cancel}>Cancel</button>}
       </> : <>
@@ -239,7 +221,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
           </button>
         </div>}
         {(!thread?.id || thread.viewerCanReply) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
-        {canResolve && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
+        {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
       </>}
     </div>
     {status}
