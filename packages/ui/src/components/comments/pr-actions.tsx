@@ -69,11 +69,12 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const [dismissed, setDismissed] = useState('');
   const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
     (!thread?.id || thread.viewerCanReply) ? answer.suggestion : null;
-  const [edit, setEdit] = useCommentDraftState<{ version?: string; text: string } | null>(key + ':edit', null);
+  const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(key + ':edit', null);
   const suggested = !!suggestion && !mode && quote == null;
   const current = quote != null || suggested ? 'github' : mode;
-  let replyDraft = edit && edit.version === version ? edit.text : suggestion;
-  if (storage && suggestion && (!edit || edit.version !== version)) {
+  const edited = edit && edit.storage === storage ? edit.text : undefined;
+  let replyDraft = edited ?? suggestion;
+  if (storage && suggestion && edited === undefined) {
     try { replyDraft = sessionStorage.getItem(storage) ?? suggestion; } catch {}
   }
   const text = suggested ? replyDraft! : quote ?? draft;
@@ -94,7 +95,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const mutation = useMutation({
     mutationKey, retry: false,
     onError: () => {
-      if (suggested) void client.invalidateQueries({ queryKey: [answersUrl(review)] });
+      if (suggestion) void client.invalidateQueries({ queryKey: [answersUrl(review)] });
     },
     mutationFn: async (kind: Action) => {
       if (kind === 'dismiss') return dismiss();
@@ -122,13 +123,14 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
         else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
         else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
         else action = { kind: 'comment', body };
-        const draft = suggested && answer ? { request: answer.request, thread: answer.thread } : undefined;
+        // A manual or quoted reply also replaces the suggestion for this conversation.
+        const draft = kind === 'github' && suggestion && answer ? { request: answer.request, thread: answer.thread } : undefined;
         await apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
           body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
         });
         setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
-        if (suggested) await dismiss(true);
+        if (draft) await dismiss(true);
         if (lines) onCancel?.();
         void revalidate();
       }
@@ -190,7 +192,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
       <textarea autoFocus={!suggested} aria-label={suggested ? 'Suggested GitHub reply' : current === 'agent' ? 'Instructions for workspace agent' : reply} rows={3} maxLength={65536}
         value={text} onChange={e => {
           if (suggested && storage) {
-            setEdit({ version, text: e.target.value });
+            setEdit({ storage, text: e.target.value });
             try { sessionStorage.setItem(storage, e.target.value); } catch {}
           }
           else if (quote != null) setQuote?.(e.target.value);
