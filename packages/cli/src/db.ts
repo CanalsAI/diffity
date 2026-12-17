@@ -75,6 +75,22 @@ function migrateDb(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_tours_session ON tours(session_id);
     CREATE INDEX IF NOT EXISTS idx_tour_steps_tour ON tour_steps(tour_id);
 
+    CREATE TABLE IF NOT EXISTS pr_requests (
+      request TEXT NOT NULL,
+      item INTEGER NOT NULL,
+      pr TEXT NOT NULL,
+      head TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      instructions TEXT NOT NULL,
+      thread TEXT NOT NULL,
+      context TEXT NOT NULL,
+      summary TEXT,
+      suggestion TEXT,
+      created INTEGER NOT NULL DEFAULT (unixepoch()),
+      PRIMARY KEY (request, item)
+    );
+    CREATE INDEX IF NOT EXISTS pr_answers ON pr_requests(pr, thread);
+
     CREATE TABLE IF NOT EXISTS viewed_files (
       ref TEXT NOT NULL,
       file_path TEXT NOT NULL,
@@ -83,6 +99,11 @@ function migrateDb(db: Database.Database): void {
       PRIMARY KEY (ref, file_path)
     );
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('pr_requests') WHERE name = 'created'").get()) {
+    db.exec('ALTER TABLE pr_requests ADD COLUMN created INTEGER');
+    db.exec('UPDATE pr_requests SET created = unixepoch()');
+  }
+  db.exec("DELETE FROM pr_requests WHERE summary IS NULL AND created < unixepoch('now', '-1 day')");
 }
 
 export function closeDb(): void {

@@ -53,6 +53,8 @@ interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: str
 interface Anchors { subjectType: 'FILE' | 'LINE'; path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean; viewerCanReply: boolean; viewerCanResolve: boolean }
 interface Thread extends Anchors { originalLine: number | null; id: string; comments: Page<Reply> }
 export interface PublishedThread extends Partial<Anchors> {
+  version?: string;
+  observedAt?: number;
   url: string;
   id?: string;
   hunk?: string;
@@ -100,6 +102,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     return data.repository.pullRequest;
   }
   const revisions = 'baseRefOid headRefOid';
+  const observedAt = Date.now();
   const snapshot = await pull<Pull>([revisions, 'url title changedFiles headRefName',
     connection('comments'), connection('reviews'), connection('reviewThreads')].join(' '));
   function all<K extends keyof Connections, T>(name: K, page: Page<T>) {
@@ -131,6 +134,10 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   const current = await pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions);
   if (snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
     throw new Error('The PR changed while loading. Try again to read the latest revision.');
+  }
+  for (const thread of discussion) {
+    thread.observedAt = observedAt;
+    thread.version = createHash('sha256').update(JSON.stringify(thread.comments)).digest('hex');
   }
   // The target branch can advance without changing the PR's diff.
   const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');

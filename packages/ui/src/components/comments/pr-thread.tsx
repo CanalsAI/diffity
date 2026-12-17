@@ -1,3 +1,5 @@
+import { AgentAnswers } from './pr-agent-review';
+import { conversationVersion } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
 import { QuoteReplyMenu } from './quote-reply-menu';
 import { PrActions } from './pr-actions';
@@ -64,6 +66,8 @@ function OriginalHunk({ path, patch, theme }: { path: string; patch: string; the
 }
 
 export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
+  const answer = useContext(AgentAnswers)?.get(thread.url);
+  const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);
@@ -84,6 +88,9 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         <ChevronDownIcon className="size-6 shrink-0 -rotate-90 text-text-secondary group-open/thread:rotate-0" />
         <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>
+        {!open && ready && <span className="shrink-0 text-xs text-accent">
+          Agent answered
+        </span>}
         {replies > 0 && <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
         {[thread.isOutdated && 'Outdated', thread.isResolved && 'Resolved'].filter(Boolean).map(label =>
           <span key={String(label)} className="rounded-full border border-border px-2 text-xs font-medium text-text-secondary">{label}</span>)}

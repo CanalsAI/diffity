@@ -1,3 +1,4 @@
+import { apiFetch } from './api';
 import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
@@ -15,11 +16,17 @@ export function agentMessage(review: PublishedReview, target: PublishedThread | 
     JSON.stringify({ pr: review.url, checkout: review.branch, reviewedCommit: review.head, ...context }, null, 2)].join('\n\n');
 }
 
-export function sendAgent(review: PublishedReview, message: string): Promise<'sent' | 'queued'> {
+export class UnconfirmedDelivery extends Error {
+  constructor(readonly request?: string) {
+    super('Delivery unconfirmed. Check the agent before sending again.');
+  }
+}
+
+export function sendAgent(review: PublishedReview, message: string, request?: string): Promise<'sent' | 'queued'> {
   const host = reviewHost();
   if (!host || new URLSearchParams(location.search).get('workspaceAgent') !== '1') throw new Error('Open the PR from your workspace to send to its agent.');
   const requestId = crypto.randomUUID();
-  const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message };
+  const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message, request };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 110_000) throw new Error('This conversation is too large. Select the relevant lines and send those instead.');
   return new Promise((resolve, reject) => {
     function finish() {
@@ -32,13 +39,55 @@ export function sendAgent(review: PublishedReview, message: string): Promise<'se
       finish();
       const { status, error } = event.data;
       if (status === 'sent' || status === 'queued') resolve(status);
+      else if (status === 'unconfirmed') reject(new UnconfirmedDelivery(request));
       else reject(new Error(typeof error === 'string' ? error : 'Could not send to the workspace agent.'));
     }
     const timer = window.setTimeout(() => {
       finish();
-      reject(new Error('Delivery was not confirmed. Check the agent before sending again.'));
+      reject(new UnconfirmedDelivery(request));
     }, 45_000);
     window.addEventListener('message', receive);
     window.parent.postMessage(payload, host.origin);
   });
+}
+
+export function conversationVersion(thread: PublishedThread) {
+  return thread.version ?? thread.comments.at(-1)?.at;
+}
+
+export function canAddress(thread: PublishedThread) {
+  return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
+}
+
+export function reviewDraftsEnabled() {
+  const params = new URLSearchParams(location.search);
+  return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
+}
+
+export function answersUrl(review: PublishedReview) {
+  return '/api/github/published-review?' + new URLSearchParams({ pr: review.url, agentHead: review.head });
+}
+
+export function privateAction<T>(review: PublishedReview, body: unknown) {
+  return apiFetch<T>(answersUrl(review), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'agent' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string) {
+  const context = Array.isArray(target)
+    ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
+    : { selection: target };
+  const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
+  const status = await sendAgent(review, '', id).catch(async error => {
+    if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
+    throw error;
+  });
+  try {
+    await privateAction(review, { delivered: id });
+  } catch {
+    throw new UnconfirmedDelivery(id);
+  }
+  return { id, status };
 }

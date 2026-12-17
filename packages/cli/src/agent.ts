@@ -1,3 +1,4 @@
+import { readRequest, answerRequest } from './pr-requests.js';
 import { existsSync, statSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import type { Command } from 'commander';
@@ -96,6 +97,16 @@ Examples:
   $ diffity agent tour-start --topic "How does auth work?" --body "Overview of the auth flow"
   $ diffity agent tour-step --tour <id> --file src/auth.ts --line 10 --body "Entry point"
   $ diffity agent tour-done --tour <id>`);
+
+  agent.command('pr-read <request>')
+    .description('Read a private request for a published PR in this checkout')
+    .requiredOption('--pr <number>', 'GitHub PR number')
+    .action((request, opts) => console.log(JSON.stringify(readRequest(request, opts.pr), null, 2)));
+
+  agent.command('pr-answer <request> <item>')
+    .description('Save a private answer locally')
+    .requiredOption('--summary <text>', 'Private response')
+    .action((request, item, opts) => answerRequest(request, item, opts.summary));
 
   agent
     .command('list')

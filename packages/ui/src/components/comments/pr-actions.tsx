@@ -4,7 +4,8 @@ import { useRevalidator } from 'react-router';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
-import { agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
+import { AgentAnswers } from './pr-agent-review';
+import { UnconfirmedDelivery, canAddress, conversationVersion, addressReview, answersUrl, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
@@ -16,15 +17,27 @@ export const ReviewContext = createContext<PublishedReview | null>(null);
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
 const primary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
 type Mode = 'agent' | 'github' | null;
-export interface Receipt extends Comment { status: 'sent' | 'queued' }
+export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
+
+function PrivateAnswer({ summary, earlier }: { summary: string; earlier?: boolean }) {
+  return <div className="rounded-md bg-bg-secondary p-3 text-sm">
+    <strong className="text-xs">Workspace agent · Private{earlier && ' · Earlier conversation'}</strong>
+    <p className="mt-1 whitespace-pre-wrap break-words">{summary}</p>
+  </div>;
+}
 
 export function PrivateReceipt({ note }: { note: Receipt }) {
   const host = reviewHost();
+  const answer = useContext(AgentAnswers)?.get(note.id);
+  const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
+  const label = uncertain ? 'Delivery unconfirmed. Check the agent before sending again.'
+    : note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
   return <div role="status" className="rounded-lg bg-bg-tertiary">
     <CommentBubble comment={note} />
-    <p className="px-4 pb-2 text-xs text-text-secondary">{note.status === 'sent' ? 'Sent to workspace agent' : 'Queued for workspace agent'}
+    <p role={uncertain ? 'alert' : undefined} className="px-4 pb-2 text-xs text-text-secondary">{label}
       {host && <button className="ml-2 text-accent" onClick={() =>
         window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>}</p>
+    {answer?.summary && <PrivateAnswer summary={answer.summary} />}
   </div>;
 }
 
@@ -35,15 +48,22 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const review = useContext(ReviewContext)!;
   const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
   const key = JSON.stringify(['review-action', review.url, review.base, review.head, thread?.url ?? lines ?? 'general']);
+  const version = thread && conversationVersion(thread);
+  const receiptKey = JSON.stringify([key, version]);
   const initialMode = lines ? (agent ? 'agent' : 'github') : null;
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
   const [draft, setDraft] = useCommentDraftState(key + ':draft', '');
-  const [sent, setSent] = useState<Receipt | null>(() => {
-    try { return JSON.parse(sessionStorage.getItem(key) ?? 'null'); } catch { return null; }
+  const [receipt, setReceipt] = useState<{ key: string; note: Receipt } | null>(() => {
+    try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
   });
+  const sent = receipt?.key === receiptKey ? receipt.note : null;
   const client = useQueryClient();
   const { revalidate } = useRevalidator();
   const [publicStatus, setPublicStatus] = useState('');
+  const answers = useContext(AgentAnswers);
+  const previous = answers?.get(thread?.url ?? '');
+  const answer = previous?.version === version ? previous : undefined;
+  const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const mutationKey = ['published-action', key];
   const pending = useIsMutating({ mutationKey }) > 0;
   const mutation = useMutation({
@@ -51,10 +71,20 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     mutationFn: async (kind: 'agent' | 'github' | 'resolve') => {
       if (kind === 'agent') {
         const text = draft.trim() || defaultRequest;
-        const status = await sendAgent(review, agentMessage(review, (thread ?? lines)!, text));
-        const note = { id: crypto.randomUUID(), author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString(), status };
-        if (thread) { try { sessionStorage.setItem(key, JSON.stringify(note)); } catch {} }
-        setSent(note);
+        let delivery: { status: Receipt['status']; id: string };
+        try {
+          delivery = reviewDraftsEnabled()
+            ? await addressReview(review, thread ? [thread] : lines!, draft.trim())
+                .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
+            : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
+        } catch (error) {
+          if (!(error instanceof UnconfirmedDelivery) || !error.request) throw error;
+          delivery = { id: error.request, status: 'unconfirmed' };
+        }
+        const note = { ...delivery, author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString() };
+        const receipt = { key: receiptKey, note };
+        if (thread) { try { sessionStorage.setItem(receiptKey, JSON.stringify(receipt)); } catch {} }
+        setReceipt(receipt);
         onSent?.(note);
       } else {
         const body = (quote ?? draft).trim();
@@ -118,7 +148,12 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     </fieldset>;
   }
   return <fieldset disabled={pending} className="min-w-0 space-y-2">
-    {sent && thread && <PrivateReceipt note={sent} />}
+    {sent && thread && <PrivateReceipt note={answer?.confirmed && sent.status === 'unconfirmed'
+      ? { ...sent, status: 'sent' } : sent} />}
+    {answer && !answer.summary && !sent && <p className="text-xs text-text-secondary">
+      {answer.confirmed ? 'Waiting for workspace agent' : 'Delivery unconfirmed. Check the agent before sending again.'}
+    </p>}
+    {previous?.summary && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {current && <label className="block text-xs font-medium">{current === 'agent' ? 'Private instructions for your workspace agent' : thread && !thread.id ? 'Reply in the PR conversation on GitHub' : reply}
       <textarea autoFocus aria-label={current === 'agent' ? 'Instructions for workspace agent' : reply} rows={3} maxLength={65536}
         value={quote ?? draft} onChange={e => { if (quote != null) setQuote?.(e.target.value); else setDraft(e.target.value); }}
@@ -135,7 +170,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
         <button className={secondary} onClick={cancel}>Cancel</button>
       </> : <>
-        {thread && agent && !thread.comments[0]?.own && !sent && !thread.isResolved && <div className="flex">
+        {thread && agent && canAddress(thread) && canSend && <div className="flex">
           <button className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
             aria-label="Add instructions" onClick={() => setMode('agent')}>
