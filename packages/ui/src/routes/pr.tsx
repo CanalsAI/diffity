@@ -1,11 +1,11 @@
 import { AgentReview } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
-import { CommentDraftProvider, useCommentDraftState } from '../components/comments/comment-drafts';
+import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
 import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation, useRevalidator, useRouteError, useSearchParams } from 'react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
 import { PrThread as Thread } from '../components/comments/pr-thread';
 import type { Route } from './+types/pr';
@@ -14,6 +14,7 @@ import { DiffView, type DiffViewHandle } from '../components/diff/diff-view';
 import { ChevronDownIcon } from '../components/icons/chevron-down-icon';
 import { GitHubIcon } from '../components/icons/github-icon';
 import { BranchBadge, DiffSummaryStats, ViewModeToggle } from '../components/layout/toolbar-controls';
+import { StaleDiffBanner } from '../components/layout/stale-diff-banner';
 import { Sidebar } from '../components/layout/sidebar';
 import { ShortcutModal } from '../components/layout/shortcut-modal';
 import { DiffSearchBar } from '../components/diff/diff-search-bar';
@@ -37,9 +38,13 @@ import { OptionsMenu } from '../components/layout/options-menu';
 
 export { shouldRevalidate } from '../lib/view-mode';
 
-export function clientLoader({ request }: Route.ClientLoaderArgs) {
+function fetchReview(pr: string, signal: AbortSignal) {
+  return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal });
+}
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
   const pr = new URL(request.url).searchParams.get('pr') ?? '';
-  return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal: request.signal });
+  return { review: await fetchReview(pr, request.signal), loadedAt: Date.now() };
 }
 
 function BackToCheckout() {
@@ -159,21 +164,41 @@ function FileDiff(props: FileFrameProps & {
 }
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
-  const revalidator = useRevalidator();
   const viewport = useRef<DiffViewHandle>(null);
+  const { data: review, refetch, error } = useQuery({
+    queryKey: ['published-review', loaderData.review.url, loaderData.loadedAt],
+    initialData: loaderData.review, enabled: false, gcTime: 0,
+    queryFn: async ({ signal }): Promise<PublishedReview> => {
+      const next = await fetchReview(loaderData.review.url, signal);
+      // A new revision remounts the diff. Check for drafts even in files scrolled out of view.
+      if ([...drafts.keys()].some(key => key.endsWith(':draft') || key.endsWith(':selection') || key.startsWith('quote:'))) {
+        throw new Error('Send or cancel your draft before refreshing the PR.');
+      }
+      viewport.current?.savePendingPosition();
+      return next;
+    },
+  });
+  const drafts = useMemo(() => new Map<string, unknown>(), [review.url, review.revision]);
   const hidden = useReviewHost(async () => {
-    await revalidator.revalidate();
+    await refetch();
     return true;
   }, () => {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();
   });
-  return <AgentReview review={loaderData} hidden={hidden} key={loaderData.url + ':' + loaderData.head}>
-    <ReviewDiff key={loaderData.revision} review={loaderData} viewport={viewport} />
-  </AgentReview>;
+  return <CommentDraftContext value={drafts}>
+    {/* Keep tracking outstanding requests across pushes to the same PR. */}
+    <AgentReview review={review} hidden={hidden} onAnswered={refetch} key={review.url}>
+      <ReviewDiff key={review.revision} review={review} viewport={viewport} banner={
+        error && <StaleDiffBanner message={error.message} onRefresh={() => void refetch()} />
+      } />
+    </AgentReview>
+  </CommentDraftContext>;
 }
 
-function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null> }) {
+function ReviewDiff({ review, viewport, banner }: {
+  review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null>; banner: React.ReactNode;
+}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const { revision } = review;
   const diff = useMemo(() => {
@@ -214,7 +239,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
     try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
   }, [viewedKey, revision, reviewedFiles]);
 
-  return <CommentDraftProvider><ReviewContext.Provider value={review}><div className="flex h-screen flex-col bg-bg text-text">
+  return <ReviewContext.Provider value={review}><div className="flex h-screen flex-col bg-bg text-text">
     <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">
       <div className="flex min-w-0 max-w-full items-center gap-2.5">
         <h1 className="min-w-0">
@@ -236,6 +261,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
         <OptionsMenu theme={theme} onToggleTheme={toggleTheme} />
       </div>
     </header>
+    {banner}
     {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
     <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
       {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar {...sidebarProps} files={files} commentCountsByFile={commentCounts}
@@ -270,7 +296,7 @@ function ReviewDiff({ review, viewport }: { review: PublishedReview; viewport: R
       ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
     </div>
     {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
-  </div></ReviewContext.Provider></CommentDraftProvider>;
+  </div></ReviewContext.Provider>;
 }
 
 export function ErrorBoundary() {

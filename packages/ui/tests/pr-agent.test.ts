@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { addressReview, bulkThreads, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
+import { addressReview, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
@@ -112,4 +112,18 @@ it('waits for reviewer feedback after I reply to an open thread', () => {
   expect(bulkThreads([thread])).toEqual([]);
   const updated = { ...thread, comments: [...thread.comments, { ...reviewer, at: '3' }] };
   expect(bulkThreads([updated])).toEqual([updated]);
+});
+
+it('counts a batch as complete only after the last answer, independent of other requests', () => {
+  const first = { thread: 'one', request: 'batch', summary: 'Fixed' };
+  const second = { ...first, thread: 'two', summary: null };
+  const other = { ...second, thread: 'three', request: 'unrelated' };
+
+  expect(completedReviewRequests([first, second, other])).toEqual(new Set());
+  expect(completedReviewRequests([first, { ...second, summary: 'Skipped' }, other])).toEqual(new Set(['batch']));
+});
+
+it('excludes private line questions from completed reviews', () => {
+  const lines = { thread: 'selection', request: 'selection', summary: 'Explanation' };
+  expect(completedReviewRequests([lines])).toEqual(new Set());
 });
