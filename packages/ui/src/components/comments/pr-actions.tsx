@@ -46,7 +46,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
 }) {
   const review = useContext(ReviewContext)!;
   const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
-  const key = JSON.stringify(['review-action', review.url, review.base, review.head, thread?.url ?? lines ?? 'general']);
+  const key = JSON.stringify(['review-action', review.url, review.revision, thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = lines ? (agent ? 'agent' : 'github') : null;

@@ -77,7 +77,7 @@ function FileDiff(props: FileFrameProps & {
   }, [queryClient, prUrl, file]);
   const path = getFilePath(file);
   const review = useContext(ReviewContext)!;
-  const storageKey = JSON.stringify(['pr-line-notes', review.url, review.base, review.head, path]);
+  const storageKey = JSON.stringify(['pr-line-notes', review.url, review.revision, path]);
   const [notes, setNotes] = useState<LineReceipt[]>(() => {
     try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'); } catch { return []; }
   });
