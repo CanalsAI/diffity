@@ -46,11 +46,15 @@ interface Entry {
   body: string;
   createdAt: string;
   viewerDidAuthor?: boolean;
+  id?: string;
+  updatedAt?: string;
+  viewerCanUpdate?: boolean;
+  viewerCanDelete?: boolean;
 }
 interface Review extends Entry { state: string; submittedAt: string | null }
 interface Reply extends Entry { diffHunk: string; state: 'PENDING' | 'SUBMITTED' }
 interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
-interface Anchors { subjectType: 'FILE' | 'LINE'; path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean; viewerCanReply: boolean; viewerCanResolve: boolean }
+interface Anchors { subjectType: 'FILE' | 'LINE'; path: string; line: number | null; diffSide: 'LEFT' | 'RIGHT'; isOutdated: boolean; isResolved: boolean; viewerCanReply: boolean; viewerCanResolve: boolean; viewerCanUnresolve: boolean }
 interface Thread extends Anchors { originalLine: number | null; id: string; comments: Page<Reply> }
 export interface PublishedThread extends Partial<Anchors> {
   version?: string;
@@ -58,16 +62,20 @@ export interface PublishedThread extends Partial<Anchors> {
   url: string;
   id?: string;
   hunk?: string;
-  comments: { author: string | null; body: string; at: string; own?: boolean }[];
+  comments: {
+    author: string | null; body: string; at: string; own?: boolean;
+    actions?: { id: string; updatedAt: string; canEdit: boolean; canDelete: boolean };
+  }[];
 }
 
 const pageInfo = 'pageInfo { hasNextPage endCursor }';
 const entry = 'url author { login } body createdAt viewerDidAuthor';
-const replies = (after = '') => `comments(first:50${after}) { ${pageInfo} nodes { ${entry} diffHunk state } }`;
+const comment = entry + ' id updatedAt viewerCanUpdate viewerCanDelete';
+const replies = (after = '') => `comments(first:50${after}) { ${pageInfo} nodes { ${comment} diffHunk state } }`;
 const fields = {
-  comments: entry,
+  comments: comment,
   reviews: entry + ' submittedAt state',
-  reviewThreads: 'id path line originalLine subjectType diffSide isOutdated isResolved viewerCanReply viewerCanResolve ' + replies(),
+  reviewThreads: 'id path line originalLine subjectType diffSide isOutdated isResolved viewerCanReply viewerCanResolve viewerCanUnresolve ' + replies(),
 };
 interface Connections { comments: Page<Entry>; reviews: Page<Review>; reviewThreads: Page<Thread> }
 interface Pull extends Connections {
@@ -113,7 +121,12 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     readPatch(endpoint, read),
     all('comments', snapshot.comments), all('reviews', snapshot.reviews), all('reviewThreads', snapshot.reviewThreads),
   ]);
-  const format = (c: Entry, at = c.createdAt) => ({ author: c.author?.login ?? null, body: c.body, own: c.viewerDidAuthor, at });
+  const format = (c: Entry, at = c.createdAt) => ({
+    author: c.author?.login ?? null, body: c.body, own: c.viewerDidAuthor, at,
+    actions: c.viewerDidAuthor && c.id && c.updatedAt
+      ? { id: c.id, updatedAt: c.updatedAt, canEdit: !!c.viewerCanUpdate, canDelete: !!c.viewerCanDelete }
+      : undefined,
+  });
   const discussion: PublishedThread[] = [
     ...comments.map(c => ({ url: c.url, comments: [format(c)] })),
     ...reviews.filter(r => r.state !== 'PENDING' && r.body.trim()).map(r => ({ url: r.url, comments: [format(r, r.submittedAt ?? r.createdAt)] })),
@@ -137,7 +150,8 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   }
   for (const thread of discussion) {
     thread.observedAt = observedAt;
-    thread.version = createHash('sha256').update(JSON.stringify(thread.comments)).digest('hex');
+    const content = JSON.stringify(thread.comments, ['author', 'body', 'own', 'at']);
+    thread.version = createHash('sha256').update(content).digest('hex');
   }
   // The target branch can advance without changing the PR's diff.
   const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');

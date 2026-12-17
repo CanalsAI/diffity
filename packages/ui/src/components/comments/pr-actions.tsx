@@ -17,7 +17,15 @@ export const ReviewContext = createContext<PublishedReview | null>(null);
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
 const primary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
 type Mode = 'agent' | 'github' | null;
+type Action = 'agent' | 'github' | 'resolve' | 'unresolve';
 export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
+
+export function postGitHubAction(review: PublishedReview, action: PublishedAction) {
+  return apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
+    body: JSON.stringify({ head: review.head, base: review.base, action }),
+  });
+}
 
 function PrivateAnswer({ summary, earlier }: { summary: string; earlier?: boolean }) {
   return <div className="rounded-md bg-bg-secondary p-3 text-sm">
@@ -68,7 +76,8 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const pending = useIsMutating({ mutationKey }) > 0;
   const mutation = useMutation({
     mutationKey, retry: false,
-    mutationFn: async (kind: 'agent' | 'github' | 'resolve') => {
+    mutationFn: async (kind: Action) => {
+      setPublicStatus('');
       if (kind === 'agent') {
         const text = draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
@@ -89,22 +98,19 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
       } else {
         const body = (quote ?? draft).trim();
         let action: PublishedAction;
-        if (kind === 'resolve') action = { kind, thread: thread!.id! };
+        if (kind === 'resolve' || kind === 'unresolve') action = { kind, thread: thread!.id! };
         else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
         else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
         else action = { kind: 'comment', body };
-        await apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
-          body: JSON.stringify({ head: review.head, base: review.base, action }),
-        });
-        setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
+        await postGitHubAction(review, action);
+        setPublicStatus({ resolve: 'Resolved on GitHub', unresolve: 'Unresolved on GitHub', github: 'Posted on GitHub' }[kind]);
         if (lines) onCancel?.();
         void revalidate();
       }
       resetComposer();
     },
   });
-  function submit(kind: 'agent' | 'github' | 'resolve') {
+  function submit(kind: Action) {
     if (!client.isMutating({ mutationKey })) mutation.mutate(kind);
   }
   const current = quote != null ? 'github' : mode;
@@ -182,6 +188,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
         </div>}
         {(!thread?.id || thread.viewerCanReply) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
+        {thread?.id && thread.viewerCanUnresolve && thread.isResolved && <button className={secondary} onClick={() => submit('unresolve')}>Unresolve on GitHub</button>}
       </>}
     </div>
     {status}

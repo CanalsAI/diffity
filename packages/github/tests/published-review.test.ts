@@ -47,6 +47,21 @@ test('keeps submitted replies across pages and excludes private review drafts', 
   assert.deepEqual(review.threads.map(t => [t.url, t.comments.map(c => c.body)]), [['root', ['published', 'published reply']]]);
 });
 
+test('only offers actions on comments by the viewer, even with moderation permissions', async () => {
+  const comment = { body: 'Text', createdAt: '2026-01-01', updatedAt: '2026-01-02', viewerCanUpdate: true, viewerCanDelete: true };
+  const comments = page([
+    { ...comment, id: 'another', url: 'other', viewerDidAuthor: false },
+    { ...comment, id: 'mine', url: 'own', viewerDidAuthor: true, viewerCanDelete: false },
+  ]);
+  const read = async (...args: string[]) => args[0] === '-H' ? 'patch' : response({ ...initial, comments });
+
+  const review = await getPublishedReview('org', 'repo', 1, read);
+
+  assert.deepEqual(review.threads.map(t => t.comments[0].actions), [
+    undefined, { id: 'mine', updatedAt: comment.updatedAt, canEdit: true, canDelete: false },
+  ]);
+});
+
 test('keeps an original line anchor only for current deleted-side line comments', async () => {
   const reply = { state: 'SUBMITTED', url: 'root', body: 'review', createdAt: '2026-01-01' };
   const left = { subjectType: 'LINE', line: null, originalLine: 12, diffSide: 'LEFT', isOutdated: false, comments: page([reply]) };
