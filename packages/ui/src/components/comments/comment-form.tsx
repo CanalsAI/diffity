@@ -53,16 +53,17 @@ interface CommentEditorProps extends Omit<CommentFormProps, 'draftKey' | 'focusR
   textareaRef?: React.Ref<HTMLTextAreaElement>;
   ariaLabel?: string;
   maxLength?: number;
+  submitDisabled?: boolean;
   children?: React.ReactNode;
 }
 
 export function CommentEditor({
-  body, onChange, onCancel, onSubmit, lineLabel, textareaRef, autoFocus, ariaLabel, maxLength, children,
+  body, onChange, onCancel, onSubmit, lineLabel, textareaRef, autoFocus, ariaLabel, maxLength, submitDisabled, children,
   placeholder = 'Leave a comment', submitLabel = 'Comment',
 }: CommentEditorProps) {
   const handleSubmit = () => {
     const trimmed = body.trim();
-    if (!trimmed) {
+    if (!trimmed || submitDisabled) {
       return;
     }
     onSubmit(trimmed);
@@ -112,7 +113,7 @@ export function CommentEditor({
         </button>
         <button
           onClick={handleSubmit}
-          disabled={!body.trim()}
+          disabled={!body.trim() || submitDisabled}
           className="px-3 py-1.5 text-xs font-medium rounded-md bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {submitLabel}

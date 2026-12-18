@@ -95,8 +95,10 @@ async function collect<T>(page: Page<T>, next: (cursor: string) => Promise<Page<
   return result;
 }
 
-export async function getPublishedReview(owner: string, repo: string, number: number, read = publishedApi) {
+export async function getPublishedReview(owner: string, repo: string, number: number, read = publishedApi, knownPatch?: string | null) {
+  let queryCount = 0;
   async function query<T>(query: string, variables: string[]): Promise<T> {
+    queryCount++;
     return JSON.parse(await read('graphql', '-f', 'query=' + query, ...variables)).data;
   }
   async function pull<T>(selection: string, cursor?: string): Promise<T> {
@@ -117,8 +119,9 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     return collect(page, async cursor => (await pull<Record<K, Page<T>>>(connection(name, ', after:$cursor'), cursor))[name]);
   }
   const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
+  const reusePatch = knownPatch === snapshot.baseRefOid + '..' + snapshot.headRefOid;
   const [patch, comments, reviews, threads] = await Promise.all([
-    readPatch(endpoint, read),
+    reusePatch ? null : readPatch(endpoint, read),
     all('comments', snapshot.comments), all('reviews', snapshot.reviews), all('reviewThreads', snapshot.reviewThreads),
   ]);
   const format = (c: Entry, at = c.createdAt) => ({
@@ -143,21 +146,25 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     if (anchor.subjectType === 'LINE' && anchor.diffSide === 'LEFT' && !anchor.isOutdated) anchor.line ??= originalLine;
     discussion.push({ id, ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
   }
-  // The diff endpoint always serves the latest patch. Verify its anchors still belong to this revision.
-  const current = await pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions);
-  if (snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
-    throw new Error('The PR changed while loading. Try again to read the latest revision.');
+  // A patch download or extra pages can span a push. A single snapshot needs no second check.
+  if (!reusePatch || queryCount > 1) {
+    const current = await pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions);
+    if (snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
+      throw new Error('The PR changed while loading. Try again to read the latest revision.');
+    }
   }
   for (const thread of discussion) {
     thread.observedAt = observedAt;
     const content = JSON.stringify(thread.comments, ['author', 'body', 'own', 'at']);
     thread.version = createHash('sha256').update(content).digest('hex');
   }
+  const review = { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
+    head: snapshot.headRefOid, base: snapshot.baseRefOid,
+    threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
+  if (patch === null) return { ...review, patch: null, revision: null };
   // The target branch can advance without changing the PR's diff.
   const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
-  return { revision, url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
-    head: snapshot.headRefOid, base: snapshot.baseRefOid, patch,
-    threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
+  return { ...review, patch, revision };
 }
 export async function getPublishedBlob(owner: string, repo: string, oid: string): Promise<string[] | null> {
   const query = `query($owner:String!, $repo:String!, $oid:String!) {
@@ -168,4 +175,5 @@ export async function getPublishedBlob(owner: string, repo: string, oid: string)
   return blob?.text != null && !blob.isTruncated ? blob.text.split('\n') : null;
 }
 
-export type PublishedReview = Awaited<ReturnType<typeof getPublishedReview>>;
+export type PublishedReviewResponse = Awaited<ReturnType<typeof getPublishedReview>>;
+export type PublishedReview = Extract<PublishedReviewResponse, { patch: string }>;
