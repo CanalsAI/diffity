@@ -104,9 +104,10 @@ Examples:
     .action((request, opts) => console.log(JSON.stringify(readRequest(request, opts.pr), null, 2)));
 
   agent.command('pr-answer <request> <item>')
-    .description('Save a private answer locally')
+    .description('Save a private answer and optional GitHub reply draft locally')
     .requiredOption('--summary <text>', 'Private response')
-    .action((request, item, opts) => answerRequest(request, item, opts.summary));
+    .option('--suggestion <text>', 'Editable reply draft')
+    .action((request, item, opts) => answerRequest(request, item, opts.summary, opts.suggestion));
 
   agent
     .command('list')

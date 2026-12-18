@@ -12,6 +12,7 @@ export interface Answer {
   version: string | null;
   confirmed: number;
   summary: string | null;
+  suggestion: string | null;
 }
 
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);

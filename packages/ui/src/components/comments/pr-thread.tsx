@@ -1,11 +1,10 @@
 import { AgentAnswers } from './pr-agent-review';
-import { conversationVersion } from '../../lib/pr-agent';
+import { canReply, conversationVersion } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
 import { PrCommentMenu } from './pr-comment-menu';
 import { CommentEditor } from './comment-form';
 import { PrActions, ReviewContext, postGitHubAction } from './pr-actions';
-import { useMutation } from '@tanstack/react-query';
-import { useRevalidator } from 'react-router';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -72,7 +71,7 @@ type CommentChange = Extract<PublishedAction, { kind: 'edit' | 'delete' }>;
 
 export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
   const review = useContext(ReviewContext)!;
-  const { revalidate } = useRevalidator();
+  const client = useQueryClient();
   const [draft, setChange] = useCommentDraftState<CommentChange | null>('change:' + thread.url, null);
   const change = draft && thread.comments.some(c => c.actions?.id === draft.comment) ? draft : null;
   const update = useMutation({
@@ -80,14 +79,14 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
     mutationFn: (action: CommentChange) => postGitHubAction(review, action),
     onSuccess: async () => {
       setChange(null);
-      await revalidate();
+      await client.invalidateQueries({ queryKey: ['published-review', review.url] });
     },
   });
   const cancelChange = () => { update.reset(); setChange(null); };
   const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
-  const onQuote = !thread.id || thread.viewerCanReply
+  const onQuote = canReply(thread)
     ? (text: string) => setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')
     : undefined;
   const first = thread.comments[0];
@@ -110,7 +109,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>
         {!open && ready && <span className="shrink-0 text-xs text-accent">
-          Agent answered
+          {answer?.suggestion && !thread.isResolved && canReply(thread) ? 'Reply ready' : 'Agent answered'}
         </span>}
         {replies > 0 && <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
         {[thread.isOutdated && 'Outdated', thread.isResolved && 'Resolved'].filter(Boolean).map(label =>

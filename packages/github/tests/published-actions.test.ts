@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { writePublishedReview } from '../src/published-actions.js';
+import { UnconfirmedComment, writePublishedReview } from '../src/published-actions.js';
 
 const head = 'a'.repeat(40), base = 'b'.repeat(40);
 const pull = { id: 'PR', headRefOid: head, baseRefOid: base };
@@ -42,6 +42,23 @@ test('posts a general comment to the PR conversation', async () => {
 
   assert.deepEqual(writes, [['repos/org/repo/issues/7/comments', '-f', 'body=Hello']]);
 });
+
+for (const [stderr, expected] of [
+  ['connection reset', UnconfirmedComment],
+  ['gh: Validation Failed (HTTP 422)', /Post failed/],
+] as const) {
+  test('handles a GitHub reply failure with ' + stderr, async () => {
+    const { api } = github();
+    const reply = { kind: 'reply', thread: 'T', body: 'Fixed' } as const;
+
+    const result = writePublishedReview('org', 'repo', 7, head, base, reply, async (...args) => {
+      if (args[0] === 'graphql') return api(...args);
+      throw Object.assign(new Error('Post failed'), { stderr });
+    });
+
+    await assert.rejects(result, expected);
+  });
+}
 
 test('resolves only the requested GitHub thread', async () => {
   const { api, writes } = github();
