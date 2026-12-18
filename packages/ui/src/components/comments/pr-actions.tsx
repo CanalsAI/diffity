@@ -49,7 +49,7 @@ export function PrivateReceipt({ note }: { note: Receipt }) {
 }
 
 export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent, onCancel }: {
-  textareaRef?: React.Ref<HTMLTextAreaElement>;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   thread?: PublishedThread; lines?: Lines; quote?: string | null; setQuote?: (text: string | null) => void;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
@@ -81,7 +81,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
   const suggested = !outdatedEdit && !!suggestion && !mode && quote == null;
   const current = quote != null || suggested || mode === 'unconfirmed' ? 'github' : mode;
   const stale = useContext(ReviewStale);
-  const needsRefresh = stale && (current === 'agent' || suggested);
+  const needsRefresh = !!stale && (current === 'agent' || suggested);
   const edited = edit && edit.storage === storage ? edit.text : undefined;
   let replyDraft = edited ?? suggestion;
   if (storage && suggestion && edited === undefined) {
@@ -205,6 +205,20 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
         onSubmit={() => submit(current)}
         onCancel={cancel}
       >
+        {stale === 'draft' && draft.trim() && (
+          <button className={secondary} onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(draft);
+            } catch {
+              textareaRef?.current?.select();
+              setPublicStatus('Copy the selected text manually, then cancel and refresh.');
+              return;
+            }
+            if (textareaRef?.current?.value !== draft) return;
+            cancel();
+            void client.invalidateQueries({ queryKey: ['published-review', review.url] });
+          }}>Copy draft and refresh</button>
+        )}
         {agent && !draft.trim() && (
           <button className={secondary} onClick={() => setMode(current === 'agent' ? 'github' : 'agent')}>
             {current === 'agent' ? 'Write on GitHub instead' : 'Ask agent privately'}
@@ -254,7 +268,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
           : <button className={secondary} onClick={cancel}>Cancel</button>}
       </> : <>
         {thread && agent && canAddress(thread) && canSend && <div className="flex">
-          <button disabled={stale || sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
+          <button disabled={!!stale || sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
             aria-label="Add instructions" disabled={sendingAll} onClick={() => setMode('agent')}>
             <ChevronDownIcon />

@@ -15,11 +15,12 @@ export interface Answer {
   suggestion: string | null;
 }
 
-export const ReviewStale = createContext(false);
+type StaleReason = 'refreshing' | 'draft' | 'failed' | null;
+export const ReviewStale = createContext<StaleReason>(null);
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
 
 export function AgentReview({ review, hidden, stale, onAnswered, children }: {
-  review: PublishedReview; hidden: boolean; stale: boolean; onAnswered: () => void; children: ReactNode;
+  review: PublishedReview; hidden: boolean; stale: StaleReason; onAnswered: () => void; children: ReactNode;
 }) {
   const enabled = reviewDraftsEnabled();
   const url = answersUrl(review);
