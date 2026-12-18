@@ -1,8 +1,11 @@
 import { AgentAnswers } from './pr-agent-review';
 import { conversationVersion } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
-import { QuoteReplyMenu } from './quote-reply-menu';
-import { PrActions } from './pr-actions';
+import { PrCommentMenu } from './pr-comment-menu';
+import { CommentEditor } from './comment-form';
+import { PrActions, ReviewContext, postGitHubAction } from './pr-actions';
+import { useMutation } from '@tanstack/react-query';
+import { useRevalidator } from 'react-router';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -10,7 +13,7 @@ import rehypeRaw from 'rehype-raw';
 import { parseDiff } from '@diffity/parser';
 import { useFileSyntax } from '../../hooks/use-file-syntax';
 import { HunkBlock } from '../diff/hunk-block';
-import type { PublishedThread } from '@diffity/github';
+import type { PublishedAction, PublishedThread } from '@diffity/github';
 import { formatRelativeTime } from './comment-bubble';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
 
@@ -65,10 +68,28 @@ function OriginalHunk({ path, patch, theme }: { path: string; patch: string; the
   </div>;
 }
 
+type CommentChange = Extract<PublishedAction, { kind: 'edit' | 'delete' }>;
+
 export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
+  const review = useContext(ReviewContext)!;
+  const { revalidate } = useRevalidator();
+  const [draft, setChange] = useCommentDraftState<CommentChange | null>('change:' + thread.url, null);
+  const change = draft && thread.comments.some(c => c.actions?.id === draft.comment) ? draft : null;
+  const update = useMutation({
+    retry: false,
+    mutationFn: (action: CommentChange) => postGitHubAction(review, action),
+    onSuccess: async () => {
+      setChange(null);
+      await revalidate();
+    },
+  });
+  const cancelChange = () => { update.reset(); setChange(null); };
   const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
+  const onQuote = !thread.id || thread.viewerCanReply
+    ? (text: string) => setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')
+    : undefined;
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);
   const title = bot && first.body.match(/^#{1,6} +(.+)$/m)?.[1];
@@ -97,16 +118,33 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
       </summary>
       {open && <>{hunkTheme && thread.path && <div className="border-t border-border px-4 py-2 font-mono text-xs">{thread.path}
         {thread.hunk && <OriginalHunk theme={hunkTheme} path={thread.path} patch={thread.hunk} />}</div>}
-      {thread.comments.map((c,i) => <div key={i} className="space-y-2 border-t border-border px-4 py-3">
-        <header className="flex items-center gap-2 text-sm">
-          <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-bg-secondary text-xs font-semibold">{isBugbot(c.author) ? <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z" /></svg> : c.author?.[0]?.toUpperCase() || '?'}</span>
-          <strong>{isBugbot(c.author) ? 'cursor[bot]' : c.author || 'Deleted user'}</strong>
-          <time dateTime={c.at} title={new Date(c.at).toLocaleString()} className="text-xs text-text-muted">{formatRelativeTime(c.at)}</time>
-          {(!thread.id || thread.viewerCanReply) && <QuoteReplyMenu body={c.body} onQuote={text =>
-            setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')} />}
-        </header>
-        <CommentBody url={thread.url} body={isBugbot(c.author) ? c.body.replace(bugbotFooter, '') : c.body} />
-      </div>)}
+      {thread.comments.map((c, i) => {
+        const actions = c.actions;
+        const active = change?.comment === actions?.id ? change : null;
+        return <div key={actions?.id ?? i} className="space-y-2 border-t border-border px-4 py-3">
+          <header className="flex items-center gap-2 text-sm">
+            <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-bg-secondary text-xs font-semibold">{isBugbot(c.author) ? <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z" /></svg> : c.author?.[0]?.toUpperCase() || '?'}</span>
+            <strong>{isBugbot(c.author) ? 'cursor[bot]' : c.author || 'Deleted user'}</strong>
+            <time dateTime={c.at} title={new Date(c.at).toLocaleString()} className="text-xs text-text-muted">{formatRelativeTime(c.at)}</time>
+            {!change && !update.isPending && (onQuote || actions?.canEdit || actions?.canDelete) &&
+              <PrCommentMenu body={c.body} onQuote={onQuote}
+                onEdit={actions?.canEdit ? () => setChange({ kind: 'edit', comment: actions.id, updatedAt: actions.updatedAt, body: c.body }) : undefined}
+                onDelete={actions?.canDelete ? () => setChange({ kind: 'delete', comment: actions.id, updatedAt: actions.updatedAt }) : undefined} />}
+          </header>
+          {active?.kind !== 'edit' && <CommentBody url={thread.url} body={isBugbot(c.author) ? c.body.replace(bugbotFooter, '') : c.body} />}
+          {active && <fieldset disabled={update.isPending} className="min-w-0 space-y-2">
+            {active.kind === 'edit' ? <CommentEditor autoFocus ariaLabel="Edit GitHub comment" submitLabel="Save on GitHub"
+              maxLength={65536} body={active.body} onChange={body => setChange({ ...active, body })}
+              onSubmit={() => active.body === c.body ? cancelChange() : update.mutate(active)} onCancel={cancelChange} />
+              : <div className="flex flex-wrap items-center gap-3 text-sm">
+                Delete this comment from GitHub?
+                <button autoFocus className="text-text-secondary hover:underline" onClick={cancelChange}>Cancel</button>
+                <button className="font-medium text-deleted hover:underline" onClick={() => update.mutate(active)}>Delete on GitHub</button>
+              </div>}
+            {update.error && <p role="alert" className="text-xs text-deleted">{update.error.message}</p>}
+          </fieldset>}
+        </div>;
+      })}
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
         <div className="w-full"><PrActions thread={thread} quote={quote} setQuote={setQuote} /></div>
         <a href={thread.url} target="_blank" rel="noreferrer" className="ml-auto text-xs text-accent hover:underline">View on GitHub</a>
