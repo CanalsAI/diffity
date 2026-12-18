@@ -59,6 +59,22 @@ export function canAddress(thread: PublishedThread) {
   return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
 }
 
+export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number }>) {
+  return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
+    (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
+}
+
+type AgentResult = { request: string; thread: string; summary: string | null };
+
+export function completedReviewRequests(answers: AgentResult[]) {
+  // Line questions use their request ID as the thread and stay private.
+  const completed = new Set(answers.filter(a => a.thread !== a.request).map(a => a.request));
+  for (const answer of answers) {
+    if (answer.summary === null) completed.delete(answer.request);
+  }
+  return completed;
+}
+
 export function reviewDraftsEnabled() {
   const params = new URLSearchParams(location.search);
   return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';

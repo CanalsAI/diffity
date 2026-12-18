@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useRef, useState, type SetStateAction } from 'react';
 
-const CommentDraftContext = createContext<Map<string, unknown> | null>(null);
+export const CommentDraftContext = createContext<Map<string, unknown> | null>(null);
 
 export function CommentDraftProvider({ children }: { children: React.ReactNode }) {
   const drafts = useRef(new Map<string, unknown>());

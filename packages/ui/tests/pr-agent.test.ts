@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { addressReview, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
+import { addressReview, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
@@ -86,4 +86,44 @@ it('sends selected lines as their own private request', async () => {
   await expect(addressReview(review, selection, 'Why?')).resolves.toEqual({ id: 'question', status: 'sent' });
   expect(JSON.parse(save.mock.calls[0][1].body)).toEqual({ selection, instructions: 'Why?' });
   expect(parent.postMessage.mock.calls[0][0]).toMatchObject({ request: 'question', message: '' });
+});
+
+it('addresses open human and Bugbot threads but skips general, own, resolved and outdated comments', () => {
+  const open = { id: 'one', url: 'url', comments: [{ author: 'alex', body: 'Review', at: '' }] };
+  const bot = { ...open, id: 'two', comments: [{ ...open.comments[0], author: 'cursor[bot]' }] };
+  expect(bulkThreads([open, bot, { ...open, id: undefined }, { ...open, isResolved: true },
+    { ...open, isOutdated: true }, { ...open, comments: [{ ...open.comments[0], own: true }] }])).toEqual([open, bot]);
+});
+
+it('excludes previously sent versions until a reviewer updates the conversation', () => {
+  const thread = { id: 'one', url: 'url', version: 'first', comments: [{ author: 'alex', body: 'Review', at: '' }] };
+  const sent = new Map([['url', { version: 'first', confirmed: 1 }]]);
+  const uncertain = new Map([['url', { version: 'first', confirmed: 0 }]]);
+  expect(bulkThreads([thread], uncertain)).toEqual([thread]);
+  expect(bulkThreads([thread], sent)).toEqual([]);
+  const updated = { ...thread, version: 'second' };
+  expect(bulkThreads([updated], sent)).toEqual([updated]);
+});
+
+it('waits for reviewer feedback after I reply to an open thread', () => {
+  const reviewer = { author: 'alex', body: 'Review', at: '1' };
+  const mine = { author: 'me', body: 'Fixed', at: '2', own: true };
+  const thread = { id: 'one', url: 'url', comments: [reviewer, mine] };
+  expect(bulkThreads([thread])).toEqual([]);
+  const updated = { ...thread, comments: [...thread.comments, { ...reviewer, at: '3' }] };
+  expect(bulkThreads([updated])).toEqual([updated]);
+});
+
+it('counts a batch as complete only after the last answer, independent of other requests', () => {
+  const first = { thread: 'one', request: 'batch', summary: 'Fixed' };
+  const second = { ...first, thread: 'two', summary: null };
+  const other = { ...second, thread: 'three', request: 'unrelated' };
+
+  expect(completedReviewRequests([first, second, other])).toEqual(new Set());
+  expect(completedReviewRequests([first, { ...second, summary: 'Skipped' }, other])).toEqual(new Set(['batch']));
+});
+
+it('excludes private line questions from completed reviews', () => {
+  const lines = { thread: 'selection', request: 'selection', summary: 'Explanation' };
+  expect(completedReviewRequests([lines])).toEqual(new Set());
 });
