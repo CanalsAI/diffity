@@ -13,6 +13,52 @@ const initial = {
 };
 const response = (pullRequest: object) => JSON.stringify({ data: { repository: { pullRequest } } });
 
+const earlyPatch = 'HTTP/2.0 200 OK\nEtag: "first"\r\n\r\nold patch\n\nsecond hunk';
+
+test('starts the patch with the PR details and accepts an unchanged patch', async () => {
+  let fetchingDetails = false;
+  const read = async (...args: string[]) => {
+    if (args[0] === 'graphql') {
+      if (!args[2].includes('changedFiles')) return response(revision);
+      fetchingDetails = true;
+      await Promise.resolve();
+      fetchingDetails = false;
+      return response(initial);
+    }
+    if (!args.includes('If-None-Match: "first"')) {
+      assert.ok(fetchingDetails);
+      return earlyPatch;
+    }
+    assert.ok(!fetchingDetails);
+    assert.ok(args.includes('--include'));
+    throw Object.assign(new Error('304'), { stdout: 'HTTP/2.0 304 Not Modified\n' });
+  };
+
+  const review = await getPublishedReview('org', 'repo', 1, read);
+
+  assert.equal(review.patch, 'old patch\n\nsecond hunk');
+});
+
+test('rejects a patch fetched before a push even when both PR queries saw the new commit', async () => {
+  const read = async (...args: string[]) => {
+    if (args[0] === 'graphql') return response(initial);
+    return args.includes('If-None-Match: "first"') ? earlyPatch.replace('old patch', 'new patch') : earlyPatch;
+  };
+
+  await assert.rejects(getPublishedReview('org', 'repo', 1, read), /PR changed/);
+});
+
+test('reads the patch again after the snapshot when GitHub omits the ETag', async () => {
+  const read = async (...args: string[]) => {
+    if (args[0] === 'graphql') return response(initial);
+    return args.includes('--include') ? 'HTTP/2.0 200 OK\r\n\r\nold patch' : 'new patch';
+  };
+
+  const review = await getPublishedReview('org', 'repo', 1, read);
+
+  assert.equal(review.patch, 'new patch');
+});
+
 test('refreshes comments in one request when the browser has the current patch', async () => {
   const comment = { url: 'new', body: 'New feedback', createdAt: '2026-12-18' };
   const requests: string[] = [];
@@ -51,7 +97,7 @@ for (const field of ['headRefOid', 'baseRefOid']) {
 
   test('rejects a patch if ' + field + ' changed during loading', async () => {
     const read = async (...args: string[]) => {
-      if (args[0] === '-H') return 'patch';
+      if (args[0] === '-H') return earlyPatch;
       return response(args.join(' ').includes('changedFiles') ? initial : { ...revision, [field]: 'updated' });
     };
 
