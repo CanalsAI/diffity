@@ -175,7 +175,7 @@ function FileDiff(props: FileFrameProps & {
   );
 }
 
-class DraftConflict extends Error {}
+class RevisionConflict extends Error {}
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const viewport = useRef<DiffViewHandle>(null);
@@ -185,7 +185,10 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     queryFn: async ({ signal }): Promise<PublishedReview> => {
       const next = await fetchReview(loaderData.url, signal, review);
       if (wouldDiscardDraft(next)) {
-        throw new DraftConflict('Copy or cancel your draft before refreshing the PR.');
+        if (next.revision !== review.revision) {
+          throw new RevisionConflict('The code changed. Copy or cancel your draft before refreshing the PR.');
+        }
+        throw new Error('A conversation changed. Finish or cancel your reply before refreshing the PR.');
       }
       viewport.current?.savePendingPosition();
       return next;
@@ -215,7 +218,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();
   });
-  const stale = isFetching ? 'refreshing' : error instanceof DraftConflict ? 'draft' : error ? 'failed' : null;
+  const stale = isFetching ? 'refreshing' : error instanceof RevisionConflict ? 'revision' : error ? 'failed' : null;
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
     <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>

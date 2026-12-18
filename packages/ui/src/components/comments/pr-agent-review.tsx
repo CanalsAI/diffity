@@ -15,7 +15,7 @@ export interface Answer {
   suggestion: string | null;
 }
 
-type StaleReason = 'refreshing' | 'draft' | 'failed' | null;
+type StaleReason = 'refreshing' | 'revision' | 'failed' | null;
 export const ReviewStale = createContext<StaleReason>(null);
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
 

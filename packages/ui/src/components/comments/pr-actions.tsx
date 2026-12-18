@@ -205,7 +205,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
         onSubmit={() => submit(current)}
         onCancel={cancel}
       >
-        {stale === 'draft' && draft.trim() && (
+        {stale === 'revision' && draft.trim() && (
           <button className={secondary} onClick={async () => {
             try {
               await navigator.clipboard.writeText(draft);
