@@ -1,6 +1,5 @@
 import { createContext, useContext, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useRevalidator } from 'react-router';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
@@ -16,9 +15,16 @@ import { useCommentDraftState } from './comment-drafts';
 export const ReviewContext = createContext<PublishedReview | null>(null);
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
 const primary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
-type Action = 'agent' | 'github' | 'resolve' | 'dismiss';
-type Mode = 'agent' | 'github' | null;
+type Mode = 'agent' | 'github' | 'unconfirmed' | null;
+type Action = 'agent' | 'github' | 'resolve' | 'unresolve' | 'dismiss';
 export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
+
+export function postGitHubAction(review: PublishedReview, action: PublishedAction, draft?: Pick<Answer, 'request' | 'thread'>) {
+  return apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
+    body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
+  });
+}
 
 function PrivateAnswer({ summary, earlier }: { summary: string; earlier?: boolean }) {
   return <div className="rounded-md bg-bg-secondary p-3 text-sm">
@@ -48,7 +54,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
 }) {
   const review = useContext(ReviewContext)!;
   const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
-  const key = JSON.stringify(['review-action', review.url, review.base, review.head, thread?.url ?? lines ?? 'general']);
+  const key = JSON.stringify(['review-action', review.url, review.revision, thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = lines ? (agent ? 'agent' : 'github') : null;
@@ -59,7 +65,6 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   });
   const sent = receipt?.key === receiptKey ? receipt.note : null;
   const client = useQueryClient();
-  const { revalidate } = useRevalidator();
   const [publicStatus, setPublicStatus] = useState('');
   const answers = useContext(AgentAnswers);
   const previous = answers?.get(thread?.url ?? '');
@@ -71,7 +76,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     canReply(thread) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(key + ':edit', null);
   const suggested = !!suggestion && !mode && quote == null;
-  const current = quote != null || suggested ? 'github' : mode;
+  const current = quote != null || suggested || mode === 'unconfirmed' ? 'github' : mode;
   const edited = edit && edit.storage === storage ? edit.text : undefined;
   let replyDraft = edited ?? suggestion;
   if (storage && suggestion && edited === undefined) {
@@ -92,18 +97,19 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   }
   const mutationKey = ['published-action', key];
   const pending = useIsMutating({ mutationKey }) > 0;
+  const bulkKey = ['address-all', answersUrl(review)];
+  const sendingAll = useIsMutating({ mutationKey: bulkKey }) > 0;
   const mutation = useMutation({
+    meta: { threadPr: thread && review.url },
     mutationKey, retry: false,
-    onError: (error, kind) => {
-      if (kind === 'github' && suggested && error.cause === 502) {
-        setDraft(text);
-        setMode('github');
-      }
+    onError: () => {
       if (suggestion) void client.invalidateQueries({ queryKey: [answersUrl(review)] });
     },
     mutationFn: async (kind: Action) => {
+      setPublicStatus('');
       if (kind === 'dismiss') return dismiss();
       if (kind === 'agent') {
+        if (thread && client.isMutating({ mutationKey: bulkKey })) return;
         const text = draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
         try {
@@ -123,23 +129,30 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
       } else {
         const body = text.trim();
         let action: PublishedAction;
-        if (kind === 'resolve') action = { kind, thread: thread!.id! };
+        if (kind === 'resolve' || kind === 'unresolve') action = { kind, thread: thread!.id! };
         else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
         else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
         else action = { kind: 'comment', body };
         const draft = kind === 'github' && suggested && answer ? { request: answer.request, thread: answer.thread } : undefined;
-        await apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
-          body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
-        });
-        setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
+        try {
+          await postGitHubAction(review, action, draft);
+        } catch (error) {
+          const status = error instanceof Error ? error.cause : undefined;
+          if (!draft || (typeof status === 'number' && status < 500)) throw error;
+          // GitHub may have accepted the reply even if the connection dropped.
+          setDraft(text);
+          setMode('unconfirmed');
+          void client.invalidateQueries({ queryKey: [answersUrl(review)] });
+          return;
+        }
+        setPublicStatus({ resolve: 'Resolved on GitHub', unresolve: 'Unresolved on GitHub', github: 'Posted on GitHub' }[kind]);
         if (draft) await dismiss(true);
-        // A manual or quoted reply also replaces the suggestion, even if another tab already cleared it.
         else if (kind === 'github' && suggestion) {
+          // A manual reply also supersedes this suggestion, even if another tab already cleared it.
           await dismiss().catch(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }));
         }
         if (lines) onCancel?.();
-        void revalidate();
+        void client.invalidateQueries({ queryKey: ['published-review', review.url] });
       }
       resetComposer();
     },
@@ -156,11 +169,15 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     setDraft('');
   }
   function cancel() {
+    mutation.reset();
     resetComposer();
     onCancel?.();
   }
   const status = <>
     {pending && <p role="status" className="text-xs">Sending…</p>}
+    {mode === 'unconfirmed' && quote == null && <p role="alert" className="text-xs text-deleted">
+      GitHub may have received your comment. Check the PR before posting again.
+    </p>}
     {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
     {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
   </>;
@@ -188,7 +205,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
       {status}
     </fieldset>;
   }
-  return <fieldset disabled={pending} className="min-w-0 space-y-2">
+  return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
     {sent && thread && <PrivateReceipt note={answer?.confirmed && sent.status === 'unconfirmed'
       ? { ...sent, status: 'sent' } : sent} />}
     {answer && !answer.summary && !sent && <p className="text-xs text-text-secondary">
@@ -220,9 +237,9 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
           : <button className={secondary} onClick={cancel}>Cancel</button>}
       </> : <>
         {thread && agent && canAddress(thread) && canSend && <div className="flex">
-          <button className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
+          <button disabled={sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
-            aria-label="Add instructions" onClick={() => setMode('agent')}>
+            aria-label="Add instructions" disabled={sendingAll} onClick={() => setMode('agent')}>
             <ChevronDownIcon />
             <span aria-hidden="true" className="pointer-events-none invisible absolute top-full left-1/2 z-30 mt-1 w-max -translate-x-1/2 rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text shadow-md group-hover/instructions:visible group-focus-visible/instructions:visible">
               Add instructions
@@ -231,6 +248,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
         </div>}
         {canReply(thread) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
+        {thread?.id && thread.viewerCanUnresolve && thread.isResolved && <button className={secondary} onClick={() => submit('unresolve')}>Unresolve on GitHub</button>}
       </>}
     </div>
     {status}

@@ -50,12 +50,12 @@ test('a second submission cannot post while the first is pending', async () => {
   }
 });
 
-for (const [name, error, expected] of [
-  ['a definite rejection restores the suggestion', new Error('Forbidden'), 'My reply'],
-  ['an unconfirmed post leaves the suggestion claimed', new UnconfirmedComment(), null],
+for (const [threadNumber, name, error, expected] of [
+  [2, 'a definite rejection restores the suggestion', new Error('Forbidden'), 'My reply'],
+  [3, 'an unconfirmed post leaves the suggestion claimed', new UnconfirmedComment(), null],
 ] as const) {
   test(name, async () => {
-    const draft = suggestion(expected ? 2 : 3);
+    const draft = suggestion(threadNumber);
 
     await assert.rejects(publishSuggestion(pr, head, draft, async () => { throw error; }), error);
     assert.equal(getAnswers(pr, head).find(row => row.request === draft.request)?.suggestion, expected);
