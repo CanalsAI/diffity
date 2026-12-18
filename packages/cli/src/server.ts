@@ -47,6 +47,7 @@ import {
   getPublishedBlob,
   getPublishedReview,
   writePublishedReview,
+  UnconfirmedComment,
   getReviewCommentCount,
   pushComments as pushGitHubComments,
   pullComments as pullGitHubComments,
@@ -518,7 +519,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
               sendJson(res, { ok: true });
             } catch (err) {
               const error = err as Error & { stderr?: string };
-              sendError(res, 400, error.stderr?.trim() || error.message);
+              sendError(res, err instanceof UnconfirmedComment ? 502 : 400, error.stderr?.trim() || error.message);
             }
             return;
           }

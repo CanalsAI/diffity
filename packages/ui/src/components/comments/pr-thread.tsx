@@ -1,5 +1,5 @@
 import { AgentAnswers } from './pr-agent-review';
-import { conversationVersion } from '../../lib/pr-agent';
+import { canReply, conversationVersion } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
 import { QuoteReplyMenu } from './quote-reply-menu';
 import { PrActions } from './pr-actions';
@@ -89,7 +89,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>
         {!open && ready && <span className="shrink-0 text-xs text-accent">
-          {answer?.suggestion && !thread.isResolved ? 'Reply ready' : 'Agent answered'}
+          {answer?.suggestion && !thread.isResolved && canReply(thread) ? 'Reply ready' : 'Agent answered'}
         </span>}
         {replies > 0 && <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
         {[thread.isOutdated && 'Outdated', thread.isResolved && 'Resolved'].filter(Boolean).map(label =>
@@ -102,7 +102,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
           <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-bg-secondary text-xs font-semibold">{isBugbot(c.author) ? <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z" /></svg> : c.author?.[0]?.toUpperCase() || '?'}</span>
           <strong>{isBugbot(c.author) ? 'cursor[bot]' : c.author || 'Deleted user'}</strong>
           <time dateTime={c.at} title={new Date(c.at).toLocaleString()} className="text-xs text-text-muted">{formatRelativeTime(c.at)}</time>
-          {(!thread.id || thread.viewerCanReply) && <QuoteReplyMenu body={c.body} onQuote={text =>
+          {canReply(thread) && <QuoteReplyMenu body={c.body} onQuote={text =>
             setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')} />}
         </header>
         <CommentBody url={thread.url} body={isBugbot(c.author) ? c.body.replace(bugbotFooter, '') : c.body} />

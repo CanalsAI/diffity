@@ -7,6 +7,7 @@
     "diffity": "./dist/index.js"
   },
   "scripts": {
+    "test": "tsc -b ../git ../github && tsx --test tests/*.test.ts",
     "build": "tsx build.ts",
     "dev": "tsx src/index.ts",
     "dev:watch": "tsx build.ts --watch"

@@ -5,7 +5,7 @@ import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity
 import { apiFetch } from '../../lib/api';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
 import { AgentAnswers, type Answer } from './pr-agent-review';
-import { UnconfirmedDelivery, canAddress, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
@@ -68,7 +68,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
   const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
-    (!thread?.id || thread.viewerCanReply) ? answer.suggestion : null;
+    canReply(thread) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(key + ':edit', null);
   const suggested = !!suggestion && !mode && quote == null;
   const current = quote != null || suggested ? 'github' : mode;
@@ -94,7 +94,11 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const pending = useIsMutating({ mutationKey }) > 0;
   const mutation = useMutation({
     mutationKey, retry: false,
-    onError: () => {
+    onError: (error, kind) => {
+      if (kind === 'github' && suggested && error.cause === 502) {
+        setDraft(text);
+        setMode('github');
+      }
       if (suggestion) void client.invalidateQueries({ queryKey: [answersUrl(review)] });
     },
     mutationFn: async (kind: Action) => {
@@ -123,14 +127,17 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
         else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
         else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
         else action = { kind: 'comment', body };
-        // A manual or quoted reply also replaces the suggestion for this conversation.
-        const draft = kind === 'github' && suggestion && answer ? { request: answer.request, thread: answer.thread } : undefined;
+        const draft = kind === 'github' && suggested && answer ? { request: answer.request, thread: answer.thread } : undefined;
         await apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
           body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
         });
         setPublicStatus(kind === 'resolve' ? 'Resolved on GitHub' : 'Posted on GitHub');
         if (draft) await dismiss(true);
+        // A manual or quoted reply also replaces the suggestion, even if another tab already cleared it.
+        else if (kind === 'github' && suggestion) {
+          await dismiss().catch(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }));
+        }
         if (lines) onCancel?.();
         void revalidate();
       }
@@ -222,7 +229,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
             </span>
           </button>
         </div>}
-        {(!thread?.id || thread.viewerCanReply) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
+        {canReply(thread) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
       </>}
     </div>

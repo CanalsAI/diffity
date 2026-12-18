@@ -6,6 +6,10 @@ import type { selectedLines } from './pr-review';
 export type Lines = ReturnType<typeof selectedLines>;
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
+export function canReply(thread?: PublishedThread) {
+  return !thread?.id || !!thread.viewerCanReply;
+}
+
 export function agentMessage(review: PublishedReview, target: PublishedThread | Lines, instructions: string) {
   const context = 'comments' in target ? {
     thread: target.url, file: target.path, side: target.diffSide, line: target.line, outdated: target.isOutdated,

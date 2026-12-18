@@ -5,7 +5,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
     const json = await res.json().catch(() => null);
-    throw new Error(json?.error || `HTTP ${res.status}`);
+    throw new Error(json?.error || `HTTP ${res.status}`, { cause: res.status });
   }
   return res.json();
 }
