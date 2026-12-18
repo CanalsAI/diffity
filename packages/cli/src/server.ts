@@ -528,7 +528,9 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendError(res, 400, 'Invalid Git blob ID');
             return;
           }
-          sendJson(res, blob ? await getPublishedBlob(owner, repo, blob) : await getPublishedReview(owner, repo, Number(number)));
+          const knownPatch = url.searchParams.get('knownPatch');
+          sendJson(res, blob ? await getPublishedBlob(owner, repo, blob)
+            : await getPublishedReview(owner, repo, Number(number), undefined, knownPatch));
           return;
         }
 

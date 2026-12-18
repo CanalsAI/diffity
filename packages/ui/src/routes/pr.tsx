@@ -30,7 +30,7 @@ import { lineNumber, selectedLines, placeThreads } from '../lib/pr-review';
 import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 
-import type { PublishedReview, PublishedThread } from '@diffity/github';
+import type { PublishedReview, PublishedReviewResponse, PublishedThread } from '@diffity/github';
 import { useReviewHost } from '../hooks/use-review-host';
 import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
@@ -38,8 +38,15 @@ import { OptionsMenu } from '../components/layout/options-menu';
 
 export { shouldRevalidate } from '../lib/view-mode';
 
-function fetchReview(pr: string, signal: AbortSignal) {
-  return apiFetch<PublishedReview>('/api/github/published-review?' + new URLSearchParams({ pr }), { signal });
+async function fetchReview(pr: string, signal: AbortSignal, current?: PublishedReview): Promise<PublishedReview> {
+  const params = new URLSearchParams({ pr });
+  if (current) params.set('knownPatch', current.base + '..' + current.head);
+  const next = await apiFetch<PublishedReviewResponse>('/api/github/published-review?' + params, { signal });
+  if (next.patch !== null) return next;
+  if (!current || next.url !== current.url || next.base !== current.base || next.head !== current.head) {
+    throw new Error('The PR changed while refreshing. Try again.');
+  }
+  return { ...next, patch: current.patch, revision: current.revision };
 }
 
 export function clientLoader({ request }: Route.ClientLoaderArgs) {
@@ -169,7 +176,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     queryKey: ['published-review', loaderData.url],
     initialData: loaderData, staleTime: Infinity, gcTime: 0,
     queryFn: async ({ signal }): Promise<PublishedReview> => {
-      const next = await fetchReview(loaderData.url, signal);
+      const next = await fetchReview(loaderData.url, signal, review);
       if (next.revision !== review.revision && hasDraft()) {
         throw new Error('Send or cancel your draft before refreshing the PR.');
       }

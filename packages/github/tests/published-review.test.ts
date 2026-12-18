@@ -13,7 +13,42 @@ const initial = {
 };
 const response = (pullRequest: object) => JSON.stringify({ data: { repository: { pullRequest } } });
 
+test('refreshes comments in one request when the browser has the current patch', async () => {
+  const comment = { url: 'new', body: 'New feedback', createdAt: '2026-12-18' };
+  const requests: string[] = [];
+  const read = async (endpoint: string) => {
+    requests.push(endpoint);
+    return response({ ...initial, comments: page([comment]) });
+  };
+
+  const review = await getPublishedReview('org', 'repo', 1, read, 'base..head');
+
+  assert.deepEqual(requests, ['graphql']);
+  assert.equal(review.patch, null);
+  assert.equal(review.threads[0].comments[0].body, comment.body);
+});
+
+test('checks for pushes during a paginated refresh even when reusing the patch', async () => {
+  const read = async (...args: string[]) => {
+    assert.equal(args[0], 'graphql');
+    if (args.includes('cursor=next')) return response({ comments: page([]) });
+    if (args[2].includes('changedFiles')) return response({ ...initial, comments: page([], 'next') });
+    return response({ ...revision, headRefOid: 'new' });
+  };
+
+  await assert.rejects(getPublishedReview('org', 'repo', 1, read, 'base..head'), /PR changed/);
+});
+
 for (const field of ['headRefOid', 'baseRefOid']) {
+  test('downloads a fresh patch when ' + field + ' changed since the last open', async () => {
+    const read = async (endpoint: string) => endpoint === 'graphql'
+      ? response({ ...initial, [field]: 'new' }) : 'new patch';
+
+    const review = await getPublishedReview('org', 'repo', 1, read, 'base..head');
+
+    assert.equal(review.patch, 'new patch');
+  });
+
   test('rejects a patch if ' + field + ' changed during loading', async () => {
     const read = async (...args: string[]) => {
       if (args[0] === '-H') return 'patch';
