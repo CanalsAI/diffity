@@ -81,7 +81,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
   const suggested = !outdatedEdit && !!suggestion && !mode && quote == null;
   const current = quote != null || suggested || mode === 'unconfirmed' ? 'github' : mode;
   const stale = useContext(ReviewStale);
-  const needsRefresh = stale && !!thread && (current === 'agent' || suggested);
+  const needsRefresh = stale && (current === 'agent' || suggested);
   const edited = edit && edit.storage === storage ? edit.text : undefined;
   let replyDraft = edited ?? suggestion;
   if (storage && suggestion && edited === undefined) {
@@ -164,7 +164,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
     },
   });
   function submit(kind: Action) {
-    if (stale && thread && (kind === 'agent' || (kind === 'github' && suggested))) return;
+    if (stale && (kind === 'agent' || (kind === 'github' && suggested))) return;
     if (!client.isMutating({ mutationKey })) mutation.mutate(kind);
   }
   const reply = thread ? 'Reply on GitHub' : 'Post to GitHub';
@@ -199,6 +199,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
         ariaLabel={current === 'agent' ? 'Instructions for workspace agent' : reply}
         placeholder={current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
         submitLabel={current === 'agent' ? 'Send to agent' : reply}
+        submitDisabled={needsRefresh}
         body={draft}
         onChange={setDraft}
         onSubmit={() => submit(current)}
