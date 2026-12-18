@@ -14,15 +14,32 @@ interface PullFile {
   filename: string; sha: string; previous_filename?: string; status: string; patch?: string;
 }
 
-async function readPatch(endpoint: string, read: typeof publishedApi) {
+const diffHeader = 'Accept: application/vnd.github.diff';
+
+function parsePatchResponse(response: string) {
+  const separator = /\r?\n\r?\n/.exec(response);
+  if (!separator) return null;
+  const etag = /^etag: ("[^"\r\n]+")$/im.exec(response.slice(0, separator.index))?.[1];
+  return { patch: response.slice(separator.index + separator[0].length), etag };
+}
+
+async function readPatch(endpoint: string, read: typeof publishedApi, snapshot?: Promise<Pull>): Promise<{ patch: string; etag?: string }> {
   try {
-    return await read('-H', 'Accept: application/vnd.github.diff', endpoint);
+    if (snapshot) {
+      const early = parsePatchResponse(await read('-H', diffHeader, '--include', endpoint));
+      if (early?.etag) return early;
+
+      // Without a validator, fall back to reading the patch after the snapshot.
+      await snapshot;
+    }
+    return { patch: await read('-H', diffHeader, endpoint) };
   } catch (error) {
     // gh writes GitHub's structured diff-limit error to stdout.
     const { stdout } = error as { stdout?: string };
     if (!stdout || !/"code"\s*:\s*"too_large"|diff exceeded the maximum/i.test(stdout)) throw error;
   }
 
+  if (snapshot) await snapshot;
   // Keep the preview bounded. GitHub can omit individual patches, too.
   const files: PullFile[] = JSON.parse(await read(endpoint + '/files?per_page=100'));
   const patches: string[] = [];
@@ -37,7 +54,18 @@ async function readPatch(endpoint: string, read: typeof publishedApi) {
     if (status === 'renamed') header.push('rename from ' + JSON.stringify(from), 'rename to ' + JSON.stringify(filename));
     patches.push(...header, patch);
   }
-  return patches.join('\n');
+  return { patch: patches.join('\n') };
+}
+
+async function unchangedPatch(endpoint: string, etag: string, patch: string, read: typeof publishedApi) {
+  try {
+    const response = await read('-H', diffHeader, '-H', 'If-None-Match: ' + etag, '--include', endpoint);
+    return parsePatchResponse(response)?.patch === patch;
+  } catch (error) {
+    // gh exits with status 1 even for a successful conditional read.
+    if (/^HTTP\/[\d.]+ 304\b/.test((error as { stdout?: string }).stdout ?? '')) return true;
+    throw error;
+  }
 }
 
 interface Entry {
@@ -113,15 +141,16 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   }
   const revisions = 'baseRefOid headRefOid';
   const observedAt = Date.now();
-  const snapshot = await pull<Pull>([revisions, 'url title changedFiles headRefName',
+  const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
+  const details = pull<Pull>([revisions, 'url title changedFiles headRefName',
     connection('comments'), connection('reviews'), connection('reviewThreads')].join(' '));
+  const [snapshot, early] = await Promise.all([details, knownPatch ? null : readPatch(endpoint, read, details)]);
   function all<K extends keyof Connections, T>(name: K, page: Page<T>) {
     return collect(page, async cursor => (await pull<Record<K, Page<T>>>(connection(name, ', after:$cursor'), cursor))[name]);
   }
-  const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
   const reusePatch = knownPatch === snapshot.baseRefOid + '..' + snapshot.headRefOid;
-  const [patch, comments, reviews, threads] = await Promise.all([
-    reusePatch ? null : readPatch(endpoint, read),
+  const [diff, comments, reviews, threads] = await Promise.all([
+    reusePatch ? null : early ?? readPatch(endpoint, read),
     all('comments', snapshot.comments), all('reviews', snapshot.reviews), all('reviewThreads', snapshot.reviewThreads),
   ]);
   const format = (c: Entry, at = c.createdAt) => ({
@@ -146,10 +175,13 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     if (anchor.subjectType === 'LINE' && anchor.diffSide === 'LEFT' && !anchor.isOutdated) anchor.line ??= originalLine;
     discussion.push({ id, ...anchor, url: entries[0].url, hunk: entries[0].diffHunk, comments: published.map(c => format(c)) });
   }
-  // A patch download or extra pages can span a push. A single snapshot needs no second check.
+  // Either concurrent read could have landed before a push. Verify both after they finish.
   if (!reusePatch || queryCount > 1) {
-    const current = await pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions);
-    if (snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
+    const [current, unchanged] = await Promise.all([
+      pull<Pick<Pull, 'baseRefOid' | 'headRefOid'>>(revisions),
+      early?.etag ? unchangedPatch(endpoint, early.etag, early.patch, read) : true,
+    ]);
+    if (!unchanged || snapshot.baseRefOid !== current.baseRefOid || snapshot.headRefOid !== current.headRefOid) {
       throw new Error('The PR changed while loading. Try again to read the latest revision.');
     }
   }
@@ -161,7 +193,8 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   const review = { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
     head: snapshot.headRefOid, base: snapshot.baseRefOid,
     threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
-  if (patch === null) return { ...review, patch: null, revision: null };
+  if (diff === null) return { ...review, patch: null, revision: null };
+  const { patch } = diff;
   // The target branch can advance without changing the PR's diff.
   const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
   return { ...review, patch, revision };
