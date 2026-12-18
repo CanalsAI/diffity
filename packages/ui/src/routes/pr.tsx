@@ -89,7 +89,13 @@ function FileDiff(props: FileFrameProps & {
     try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'); } catch { return []; }
   });
   const [selection, select] = useCommentDraftState<Selection | null>(storageKey + ':selection', null);
-  function startSelection(header: string, side: CommentSide, n: number) {
+  const drafts = useContext(CommentDraftContext);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  function startSelection(header: string, side: CommentSide, n: number, dragging = true) {
+    // Keep the only editor for this file attached to the lines its draft refers to.
+    if (drafts?.has('line:' + path + ':draft')) return editor.current?.focus();
+    select({ header, side, from: n, to: n, dragging });
+    if (!dragging) return;
     const drag = new AbortController();
     function finish() {
       drag.abort();
@@ -97,7 +103,6 @@ function FileDiff(props: FileFrameProps & {
     }
     window.addEventListener('mouseup', finish, { capture: true, signal: drag.signal });
     window.addEventListener('blur', finish, { signal: drag.signal });
-    select({ header, side, from: n, to: n, dragging: true });
   }
   function renderHunk(hunk: DiffHunk, tokens?: Map<string, SyntaxToken[]>) {
     const inRange = (n: number, side: CommentSide) => selection?.header === hunk.header && side === selection.side &&
@@ -110,7 +115,7 @@ function FileDiff(props: FileFrameProps & {
           select({ ...selection, to: n });
         }
       },
-      onCommentClick: (n: number, side: CommentSide) => select({ header: hunk.header, side, from: n, to: n, dragging: false }),
+      onCommentClick: (n: number, side: CommentSide) => startSelection(hunk.header, side, n, false),
     };
     function after(line: Line) {
       const compose = selection && !selection.dragging && selection.header === hunk.header &&
@@ -137,7 +142,7 @@ function FileDiff(props: FileFrameProps & {
           </CommentRow>
         ))}
         {anchor && <CommentRow side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
-          <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} onCancel={() => select(current => current === selection ? null : current)}
+          <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} textareaRef={editor} onCancel={() => select(current => current === selection ? null : current)}
             onSent={note => {
               let previous = notes;
               try { previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? notes; } catch {}
@@ -172,36 +177,51 @@ function FileDiff(props: FileFrameProps & {
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const viewport = useRef<DiffViewHandle>(null);
-  const { data: review, refetch, error } = useQuery({
+  const { data: review, refetch, error, isFetching } = useQuery({
     queryKey: ['published-review', loaderData.url],
     initialData: loaderData, staleTime: Infinity, gcTime: 0,
     queryFn: async ({ signal }): Promise<PublishedReview> => {
       const next = await fetchReview(loaderData.url, signal, review);
-      if (next.revision !== review.revision && hasDraft()) {
-        throw new Error('Send or cancel your draft before refreshing the PR.');
+      if (wouldDiscardDraft(next)) {
+        throw new Error('Finish or discard your draft before refreshing the PR.');
       }
       viewport.current?.savePendingPosition();
       return next;
     },
   });
   const drafts = useMemo(() => new Map<string, unknown>(), [review.url, review.revision]);
-  function hasDraft(): boolean {
-    // The draft map also covers files currently scrolled out of view.
-    return [...drafts.keys()].some(key => key.endsWith(':draft') || key.endsWith(':selection') || key.startsWith('quote:'));
+  function wouldDiscardDraft(next: PublishedReview): boolean {
+    // A new revision remounts the entire diff, including files scrolled out of view.
+    if (next.revision !== review.revision && [...drafts.keys()].some(key =>
+      key.endsWith(':draft') || key.endsWith(':selection') || key.startsWith('quote:') ||
+      key.startsWith('change:') || key.startsWith('suggestion:'))) return true;
+    // A new reply can invalidate an edited suggestion even when the code is identical.
+    return review.threads.some(thread => {
+      const editing = drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
+      if (!editing && !drafts.has('thread:' + thread.url + ':draft') && !drafts.has('quote:' + thread.url)) return false;
+      const updated = next.threads.find(t => t.url === thread.url);
+      if (!updated || (updated.isOutdated && updated.isResolved)) return true;
+      return editing && (updated.version !== thread.version || updated.isResolved !== thread.isResolved ||
+        updated.viewerCanReply !== thread.viewerCanReply);
+    });
   }
   const hidden = useReviewHost(async () => {
-    const result = await refetch();
-    // Returning false makes Devspaces replace the frame, discarding unsent text.
-    return result.isSuccess || hasDraft();
+    // Let Devspaces reveal the retained view while GitHub checks for updates.
+    void refetch();
+    return true;
   }, () => {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();
   });
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
-    <AgentReview review={review} hidden={hidden} onAnswered={refetch} key={review.url}>
+    <AgentReview review={review} hidden={hidden} stale={isFetching || !!error} onAnswered={refetch} key={review.url}>
       <ReviewDiff key={review.revision} review={review} viewport={viewport} banner={
-        error && <StaleDiffBanner message={error.message} onRefresh={() => void refetch()} />
+        isFetching ? (
+          <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
+            Refreshing…
+          </span>
+        ) : error && <StaleDiffBanner message={error.message} onRefresh={() => void refetch()} />
       } />
     </AgentReview>
   </CommentDraftContext>;
@@ -272,7 +292,7 @@ function ReviewDiff({ review, viewport, banner }: {
         <OptionsMenu theme={theme} onToggleTheme={toggleTheme} />
       </div>
     </header>
-    {banner}
+    <div className="relative">{banner}</div>
     {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
     <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
       {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar {...sidebarProps} files={files} commentCountsByFile={commentCounts}

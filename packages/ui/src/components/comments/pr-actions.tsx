@@ -3,7 +3,7 @@ import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-quer
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
-import { AgentAnswers, type Answer } from './pr-agent-review';
+import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
 import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
@@ -48,7 +48,8 @@ export function PrivateReceipt({ note }: { note: Receipt }) {
   </div>;
 }
 
-export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: {
+export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent, onCancel }: {
+  textareaRef?: React.Ref<HTMLTextAreaElement>;
   thread?: PublishedThread; lines?: Lines; quote?: string | null; setQuote?: (text: string | null) => void;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
@@ -59,7 +60,8 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = lines ? (agent ? 'agent' : 'github') : null;
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
-  const [draft, setDraft] = useCommentDraftState(key + ':draft', '');
+  const target = thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
+  const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
   const [receipt, setReceipt] = useState<{ key: string; note: Receipt } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
   });
@@ -74,9 +76,12 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
   const [dismissed, setDismissed] = useState('');
   const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
     canReply(thread) ? answer.suggestion : null;
-  const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(key + ':edit', null);
-  const suggested = !!suggestion && !mode && quote == null;
+  const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(thread && 'suggestion:' + thread.url, null);
+  const outdatedEdit = edit && answers && (!suggestion || edit.storage !== storage);
+  const suggested = !outdatedEdit && !!suggestion && !mode && quote == null;
   const current = quote != null || suggested || mode === 'unconfirmed' ? 'github' : mode;
+  const stale = useContext(ReviewStale);
+  const needsRefresh = stale && !!thread && (current === 'agent' || suggested);
   const edited = edit && edit.storage === storage ? edit.text : undefined;
   let replyDraft = edited ?? suggestion;
   if (storage && suggestion && edited === undefined) {
@@ -140,6 +145,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
           const status = error instanceof Error ? error.cause : undefined;
           if (!draft || (typeof status === 'number' && status < 500)) throw error;
           // GitHub may have accepted the reply even if the connection dropped.
+          setEdit(null);
           setDraft(text);
           setMode('unconfirmed');
           void client.invalidateQueries({ queryKey: [answersUrl(review)] });
@@ -158,6 +164,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     },
   });
   function submit(kind: Action) {
+    if (stale && thread && (kind === 'agent' || (kind === 'github' && suggested))) return;
     if (!client.isMutating({ mutationKey })) mutation.mutate(kind);
   }
   const reply = thread ? 'Reply on GitHub' : 'Post to GitHub';
@@ -185,6 +192,7 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     return <fieldset disabled={pending} className="min-w-0 space-y-2">
       <CommentEditor
         key={current}
+        textareaRef={textareaRef}
         autoFocus
         maxLength={65536}
         lineLabel={commentLineLabel(lines.start, lines.end)}
@@ -212,6 +220,14 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
       {answer.confirmed ? 'Waiting for workspace agent' : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
     {previous?.summary && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
+    {outdatedEdit && <div className="space-y-2 text-xs">
+      <p>The suggestion changed. Copy your draft before discarding it.</p>
+      <textarea readOnly aria-label="Previous draft" value={edit.text} className="w-full rounded border border-border bg-bg p-2 text-sm" />
+      <button className={secondary} onClick={() => {
+        try { sessionStorage.removeItem(edit.storage); } catch {}
+        setEdit(null);
+      }}>Discard draft</button>
+    </div>}
     {current && <label className="block text-xs font-medium">{label}
       <textarea autoFocus={!suggested} aria-label={suggested ? 'Suggested GitHub reply' : current === 'agent' ? 'Instructions for workspace agent' : reply} rows={3} maxLength={65536}
         value={text} onChange={e => {
@@ -231,13 +247,13 @@ export function PrActions({ thread, lines, quote, setQuote, onSent, onCancel }: 
     </label>}
     <div className="flex flex-wrap gap-2">
       {current ? <>
-        <button className={primary} disabled={!text.trim() && !(current === 'agent' && thread)}
+        <button className={primary} disabled={needsRefresh || (!text.trim() && !(current === 'agent' && thread))}
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
         {suggested ? <button className={secondary} onClick={() => submit('dismiss')}>Dismiss</button>
           : <button className={secondary} onClick={cancel}>Cancel</button>}
       </> : <>
         {thread && agent && canAddress(thread) && canSend && <div className="flex">
-          <button disabled={sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
+          <button disabled={stale || sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
           <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
             aria-label="Add instructions" disabled={sendingAll} onClick={() => setMode('agent')}>
             <ChevronDownIcon />

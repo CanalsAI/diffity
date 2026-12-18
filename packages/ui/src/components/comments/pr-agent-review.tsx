@@ -15,10 +15,11 @@ export interface Answer {
   suggestion: string | null;
 }
 
+export const ReviewStale = createContext(false);
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
 
-export function AgentReview({ review, hidden, onAnswered, children }: {
-  review: PublishedReview; hidden: boolean; onAnswered: () => void; children: ReactNode;
+export function AgentReview({ review, hidden, stale, onAnswered, children }: {
+  review: PublishedReview; hidden: boolean; stale: boolean; onAnswered: () => void; children: ReactNode;
 }) {
   const enabled = reviewDraftsEnabled();
   const url = answersUrl(review);
@@ -40,7 +41,7 @@ export function AgentReview({ review, hidden, onAnswered, children }: {
     if (before && [...completed].some(id => !before.has(id))) onAnswered();
   }, [hidden, isFetching, results, onAnswered]);
   const answers = useMemo(() => new Map(results?.map(a => [a.thread, a])), [results]);
-  const threads = useMemo(() => results ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results]);
+  const threads = useMemo(() => results && !stale ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results, stale]);
   const dialog = useRef<HTMLDialogElement>(null);
   const [instructions, setInstructions] = useCommentDraftState('bulk:draft', '');
   const threadSends = useMemo<MutationFilters>(() => ({
@@ -95,7 +96,7 @@ export function AgentReview({ review, hidden, onAnswered, children }: {
   }, [enabled, hidden, review, threads, status, sendAll]);
 
   return <AgentAnswers.Provider value={enabled && loadingAnswers ? undefined : answers}>
-    {children}
+    <ReviewStale value={stale}>{children}</ReviewStale>
     <dialog ref={dialog} onCancel={e => { e.preventDefault(); if (!isPending) cancelInstructions(); }}
       className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
       <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (threads.length) sendAll(instructions); }}>
