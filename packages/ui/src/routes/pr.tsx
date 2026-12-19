@@ -1,10 +1,10 @@
 import { AgentReview } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
-import { PrActions, PrivateReceipt, ReviewContext, type Receipt } from '../components/comments/pr-actions';
+import { PrActions, LineConversation, ReviewContext, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
 import { PrThread as Thread } from '../components/comments/pr-thread';
@@ -62,7 +62,7 @@ function BackToCheckout() {
 }
 
 type Selection = { header: string; side: CommentSide; from: number; to: number; dragging: boolean };
-type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt };
+type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt; replies?: Receipt[] };
 
 function FileDiff(props: FileFrameProps & {
   prUrl: string;
@@ -84,13 +84,24 @@ function FileDiff(props: FileFrameProps & {
   }, [queryClient, prUrl, file]);
   const path = getFilePath(file);
   const review = useContext(ReviewContext)!;
-  const storageKey = JSON.stringify(['pr-line-notes', review.url, review.revision, path]);
-  const [notes, setNotes] = useState<LineReceipt[]>(() => {
-    try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'); } catch { return []; }
+  const notesKey = ['pr-line-notes', review.url, review.revision, path];
+  const storageKey = JSON.stringify(notesKey);
+  // A file can unmount and remount while its agent request is in flight.
+  const { data: notes = [] } = useQuery<LineReceipt[]>({
+    queryKey: notesKey, queryFn: skipToken,
+    initialData: () => {
+      try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]') as LineReceipt[]; } catch { return []; }
+    },
   });
-  const [selection, select] = useCommentDraftState<Selection | null>(storageKey + ':selection', null);
+  const selectionKey = storageKey + ':selection';
+  const [selected, select] = useCommentDraftState<Selection | null>(selectionKey, null);
   const drafts = useContext(CommentDraftContext);
+  const selection = drafts?.has(selectionKey) ? selected : null;
   const editor = useRef<HTMLTextAreaElement>(null);
+  function updateNotes(update: (previous: LineReceipt[]) => LineReceipt[]) {
+    const updated = queryClient.setQueryData<LineReceipt[]>(notesKey, previous => update(previous ?? notes));
+    try { sessionStorage.setItem(storageKey, JSON.stringify(updated)); } catch {}
+  }
   function startSelection(header: string, side: CommentSide, n: number, dragging = true) {
     // Keep the only editor for this file attached to the lines its draft refers to.
     if (drafts?.has('line:' + path + ':draft')) return editor.current?.focus();
@@ -136,19 +147,17 @@ function FileDiff(props: FileFrameProps & {
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
       })}
-        {receipts.map(({note, anchor}) => (
+        {receipts.map(({note, replies, anchor}) => (
           <CommentRow key={note.id} side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
-            <PrivateReceipt note={note} />
+            <LineConversation note={note} replies={replies} lines={anchor} onReply={reply =>
+              updateNotes(items => items.map(item => item.note.id === note.id
+                ? { ...item, replies: [...(item.replies ?? []), reply] } : item))} />
           </CommentRow>
         ))}
         {anchor && <CommentRow side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
           <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} textareaRef={editor} onCancel={() => select(current => current === selection ? null : current)}
             onSent={note => {
-              let previous = notes;
-              try { previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? notes; } catch {}
-              const updated = [...previous, { anchor, note }];
-              try { sessionStorage.setItem(storageKey, JSON.stringify(updated)); } catch {}
-              setNotes(updated);
+              updateNotes(items => [...items, { anchor, note }]);
               select(current => current === selection ? null : current);
             }} />
         </CommentRow>}

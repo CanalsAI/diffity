@@ -2,6 +2,7 @@ import { createContext, useContext, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
+import { Spinner } from '../icons/spinner';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
 import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
 import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
@@ -26,41 +27,92 @@ export function postGitHubAction(review: PublishedReview, action: PublishedActio
   });
 }
 
-function PrivateAnswer({ summary, earlier }: { summary: string; earlier?: boolean }) {
-  return <div className="rounded-md bg-bg-secondary p-3 text-sm">
-    <strong className="text-xs">Workspace agent · Private{earlier && ' · Earlier conversation'}</strong>
-    <p className="mt-1 whitespace-pre-wrap break-words">{summary}</p>
+function OpenAgent() {
+  const host = reviewHost();
+  return host && <button className="text-xs text-accent hover:underline" onClick={() =>
+    window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>;
+}
+
+function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier?: boolean; onReply?: () => void }) {
+  return <div className="rounded-lg bg-accent/8 px-3 py-2.5 ring-1 ring-inset ring-accent/30">
+    <div className="mb-1.5 flex flex-wrap items-center gap-2">
+      <span className="flex size-5 items-center justify-center rounded-full bg-accent/20 text-accent">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <path d="M12 7V3H9M2 13h2m16 0h2M9 12v2m6-2v2" />
+          <rect x="4" y="7" width="16" height="13" rx="4" />
+        </svg>
+      </span>
+      <span className="text-xs font-semibold">Workspace agent</span>
+      <span className="inline-flex items-center gap-1 text-[11px] text-text-secondary">
+        <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="3" y="7" width="10" height="8" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/>
+        </svg>
+        Private{earlier && ' · Earlier conversation'}
+      </span>
+      <div className="ml-auto"><OpenAgent /></div>
+    </div>
+    <div className="pl-7 text-sm">
+      <p className="whitespace-pre-wrap break-words">{summary}</p>
+      {onReply && <button className="mt-2 rounded-md border border-accent/30 bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10" onClick={onReply}>Reply to agent</button>}
+    </div>
   </div>;
 }
 
-export function PrivateReceipt({ note }: { note: Receipt }) {
-  const host = reviewHost();
-  const answer = useContext(AgentAnswers)?.get(note.id);
+function AgentProgress({ children }: { children: string }) {
+  return <span className="inline-flex items-center gap-1.5"><Spinner className="size-3 motion-reduce:animate-none" />{children}</span>;
+}
+
+const waitingForReply = 'Waiting for the agent’s reply here…';
+
+function PrivateReceipt({ note, answer, onReply }: { note: Receipt; answer?: Answer; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
-  const label = uncertain ? 'Delivery unconfirmed. Check the agent before sending again.'
-    : note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
+  let label: React.ReactNode = note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
+  if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
+  else if (answer?.confirmed && answer.summary === null) {
+    label = <AgentProgress>{note.status === 'queued' ? 'Queued · ' + waitingForReply : waitingForReply}</AgentProgress>;
+  }
   return <div role="status" className="rounded-lg bg-bg-tertiary">
     <CommentBubble comment={note} />
-    <p role={uncertain ? 'alert' : undefined} className="px-4 pb-2 text-xs text-text-secondary">{label}
-      {host && <button className="ml-2 text-accent" onClick={() =>
-        window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>}</p>
-    {answer?.summary && <PrivateAnswer summary={answer.summary} />}
+    {answer?.summary ? <div className="px-1.5 pt-1 pb-1.5">
+      <PrivateAnswer summary={answer.summary} onReply={onReply} />
+    </div> : <p role={uncertain ? 'alert' : undefined} className="flex items-center gap-2 px-4 pb-2 text-xs text-text-secondary">{label} <OpenAgent /></p>}
   </div>;
 }
 
-export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent, onCancel }: {
+export function LineConversation({ note, replies = [], lines, onReply }: {
+  note: Receipt; replies?: Receipt[]; lines: Lines; onReply: (reply: Receipt) => void;
+}) {
+  const answers = useContext(AgentAnswers);
+  const [replyTo, setReplyTo] = useCommentDraftState<string | null>('follow-up:' + note.id + ':open', null);
+  const latest = replies.at(-1) ?? note;
+  const turns = [note, ...replies];
+  const conversation = turns.flatMap(turn => {
+    const answer = answers?.get(turn.id)?.summary;
+    return answer ? [{ question: turn.body, answer }] : [];
+  });
+  const ready = reviewDraftsEnabled() && conversation.length === turns.length;
+  return <div className="space-y-2">
+    {turns.map(turn => <PrivateReceipt key={turn.id} note={turn} answer={answers?.get(turn.id)}
+      onReply={ready && turn === latest && replyTo !== latest.id ? () => setReplyTo(latest.id) : undefined} />)}
+    {ready && replyTo === latest.id && <PrActions lines={{ ...lines, conversation }} followUpTo={note.id}
+      onCancel={() => setReplyTo(null)} onSent={reply => { onReply(reply); setReplyTo(null); }} />}
+  </div>;
+}
+
+export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQuote, onSent, onCancel }: {
+  followUpTo?: string;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   thread?: PublishedThread; lines?: Lines; quote?: string | null; setQuote?: (text: string | null) => void;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
   const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
-  const key = JSON.stringify(['review-action', review.url, review.revision, thread?.url ?? lines ?? 'general']);
+  const key = JSON.stringify(['review-action', review.url, review.revision, followUpTo ?? thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = lines ? (agent ? 'agent' : 'github') : null;
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
-  const target = thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
+  const target = followUpTo ? 'follow-up:' + followUpTo : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
   const [receipt, setReceipt] = useState<{ key: string; note: Receipt } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
@@ -181,7 +233,8 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
     onCancel?.();
   }
   const status = <>
-    {pending && <p role="status" className="text-xs">Sending…</p>}
+    {pending && <p role="status" className="text-xs">{(mutation.variables ?? current) === 'agent'
+      ? <AgentProgress>Sending to workspace agent…</AgentProgress> : 'Sending…'}</p>}
     {mode === 'unconfirmed' && quote == null && <p role="alert" className="text-xs text-deleted">
       GitHub may have received your comment. Check the PR before posting again.
     </p>}
@@ -195,9 +248,9 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
         textareaRef={textareaRef}
         autoFocus
         maxLength={65536}
-        lineLabel={commentLineLabel(lines.start, lines.end)}
+        lineLabel={followUpTo ? undefined : commentLineLabel(lines.start, lines.end)}
         ariaLabel={current === 'agent' ? 'Instructions for workspace agent' : reply}
-        placeholder={current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
+        placeholder={followUpTo ? 'Ask a follow-up privately' : current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
         submitLabel={current === 'agent' ? 'Send to agent' : reply}
         submitDisabled={needsRefresh}
         body={draft}
@@ -219,7 +272,7 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
             void client.invalidateQueries({ queryKey: ['published-review', review.url] });
           }}>Copy draft and refresh</button>
         )}
-        {agent && !draft.trim() && (
+        {agent && !followUpTo && !draft.trim() && (
           <button className={secondary} onClick={() => setMode(current === 'agent' ? 'github' : 'agent')}>
             {current === 'agent' ? 'Write on GitHub instead' : 'Ask agent privately'}
           </button>
@@ -229,12 +282,11 @@ export function PrActions({ thread, lines, textareaRef, quote, setQuote, onSent,
     </fieldset>;
   }
   return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
-    {sent && thread && <PrivateReceipt note={answer?.confirmed && sent.status === 'unconfirmed'
-      ? { ...sent, status: 'sent' } : sent} />}
-    {answer && !answer.summary && !sent && <p className="text-xs text-text-secondary">
-      {answer.confirmed ? 'Waiting for workspace agent' : 'Delivery unconfirmed. Check the agent before sending again.'}
+    {sent && thread && <PrivateReceipt note={sent} answer={answer} />}
+    {answer && !answer.summary && !sent && !pending && <p role="status" className="text-xs text-text-secondary">
+      {answer.confirmed ? <AgentProgress>{waitingForReply}</AgentProgress> : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
-    {previous?.summary && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
+    {previous?.summary && !(sent && answer) && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {outdatedEdit && <div className="space-y-2 text-xs">
       <p>The suggestion changed. Copy your draft before discarding it.</p>
       <textarea readOnly aria-label="Previous draft" value={edit.text} className="w-full rounded border border-border bg-bg p-2 text-sm" />

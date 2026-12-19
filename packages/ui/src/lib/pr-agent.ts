@@ -3,7 +3,7 @@ import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
 
-export type Lines = ReturnType<typeof selectedLines>;
+export type Lines = ReturnType<typeof selectedLines> & { conversation?: { question: string; answer: string }[] };
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
 export function canReply(thread?: PublishedThread) {
