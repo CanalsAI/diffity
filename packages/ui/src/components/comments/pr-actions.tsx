@@ -9,7 +9,7 @@ import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, address
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
-import { CommentBubble } from './comment-bubble';
+import { CommentBubble, CommentCard } from './comment-bubble';
 import { DEFAULT_AUTHOR, type Comment } from './types';
 import { useCommentDraftState } from './comment-drafts';
 
@@ -34,15 +34,9 @@ function OpenAgent() {
 }
 
 function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier?: boolean; onReply?: () => void }) {
-  return <div className="rounded-lg bg-accent/8 px-3 py-2.5 ring-1 ring-inset ring-accent/30">
-    <div className="mb-1.5 flex flex-wrap items-center gap-2">
-      <span className="flex size-5 items-center justify-center rounded-full bg-accent/20 text-accent">
-        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <path d="M12 7V3H9M2 13h2m16 0h2M9 12v2m6-2v2" />
-          <rect x="4" y="7" width="16" height="13" rx="4" />
-        </svg>
-      </span>
-      <span className="text-xs font-semibold">Workspace agent</span>
+  return <CommentCard
+    author={{ name: 'Workspace agent', type: 'agent' }}
+    header={<>
       <span className="inline-flex items-center gap-1 text-[11px] text-text-secondary">
         <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
           <rect x="3" y="7" width="10" height="8" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/>
@@ -50,12 +44,11 @@ function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier
         Private{earlier && ' · Earlier conversation'}
       </span>
       <div className="ml-auto"><OpenAgent /></div>
-    </div>
-    <div className="pl-7 text-sm">
-      <p className="whitespace-pre-wrap break-words">{summary}</p>
-      {onReply && <button className="mt-2 rounded-md border border-accent/30 bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10" onClick={onReply}>Reply to agent</button>}
-    </div>
-  </div>;
+    </>}
+  >
+    <p className="whitespace-pre-wrap break-words">{summary}</p>
+    {onReply && <button className="mt-2 rounded-md border border-accent/30 bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10" onClick={onReply}>Reply to agent</button>}
+  </CommentCard>;
 }
 
 function AgentProgress({ children }: { children: string }) {
