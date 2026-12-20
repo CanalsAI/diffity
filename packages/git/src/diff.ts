@@ -161,14 +161,29 @@ function getDiffForPaths(args: string[], paths: string[]): string {
   }
 }
 
+function isWorktreeDiff(args: string[]): boolean {
+  let refs = 0;
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (arg === '--staged' || arg === '--cached' || arg.includes('..')) return false;
+    if (!arg.startsWith('-')) refs++;
+  }
+  return refs < 2;
+}
+
 export function getDiffStat(args: string[] = [], repoRoot = process.cwd()): string {
   try {
     // Without rename detection, each raw record has one header and one NUL-delimited path.
-    const raw = gitDiffWithEnv(process.env, ['--raw', '-z', '--no-renames', '--no-abbrev', ...args]);
+    const raw = gitDiffWithEnv(process.env, ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-relative', ...args]);
+    if (!isWorktreeDiff(args)) return raw;
     const fields = raw.split('\0');
     for (let i = 0; i + 1 < fields.length; i += 2) {
-      // Git reports a zero destination ID for working-tree edits. Staged changes already have blob IDs.
-      if (/ 0+ [AMTU]$/.test(fields[i])) fields[i + 1] = fileSignature(join(repoRoot, fields[i + 1]));
+      // Git reports a blob ID when a working-tree file matches the index and zeros otherwise.
+      // Normalize destination IDs and stat the file so staging/unstaging doesn't look like an edit.
+      if (/ [0-9a-f]+ [AMTU]$/.test(fields[i])) {
+        fields[i] = fields[i].replace(/ [0-9a-f]+ ([AMTU])$/, ' 0 $1');
+        fields[i + 1] = fileSignature(join(repoRoot, fields[i + 1]));
+      }
     }
     return fields.join('\0');
   } catch {
