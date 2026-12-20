@@ -6,9 +6,12 @@ const POLL_INTERVAL = 3000;
 export function useDiffStaleness(ref?: string, enabled = true) {
   const [isStale, setIsStale] = useState(false);
   const baselineRef = useRef<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
 
   function resetStaleness() {
+    // Sample again now. Otherwise an edit before the next poll becomes the baseline.
     baselineRef.current = null;
+    setRefresh(n => n + 1);
     setIsStale(false);
   }
 
@@ -52,7 +55,7 @@ export function useDiffStaleness(ref?: string, enabled = true) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [ref, enabled]);
+  }, [ref, enabled, refresh]);
 
   return { isStale, resetStaleness };
 }

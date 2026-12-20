@@ -348,9 +348,9 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const ref = url.searchParams.get('ref');
           let stat: string;
           if (ref) {
-            stat = getDiffStatForRef(ref);
+            stat = getDiffStatForRef(ref, registryInfo?.repoRoot);
           } else {
-            stat = getDiffStat(diffArgs);
+            stat = getDiffStat(diffArgs, registryInfo?.repoRoot);
             if (includeUntracked) {
               stat += '\n' + getUntrackedSignature();
             }
