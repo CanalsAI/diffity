@@ -1,6 +1,6 @@
 import { useRef, useEffect } from 'react';
 import { useCommentDraftState } from './comment-drafts';
-import type { Comment } from './types';
+import type { Comment, CommentAuthor } from './types';
 import { PencilIcon } from '../icons/pencil-icon';
 import { TrashIcon } from '../icons/trash-icon';
 import { MarkdownContent } from '../layout/markdown-content';
@@ -35,7 +35,7 @@ export function formatRelativeTime(dateStr: string): string {
   return date.toLocaleDateString();
 }
 
-function AuthorAvatar(props: { name: string; avatarUrl?: string; type: 'user' | 'agent' }) {
+function AuthorAvatar(props: CommentAuthor) {
   const { name, avatarUrl, type } = props;
 
   if (avatarUrl) {
@@ -44,14 +44,37 @@ function AuthorAvatar(props: { name: string; avatarUrl?: string; type: 'user' | 
     );
   }
 
-  const bgColor = type === 'agent' ? 'bg-accent' : 'bg-text-muted';
+  if (type === 'agent') {
+    return <span className="flex size-5 items-center justify-center rounded-full bg-accent/20 text-accent">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+        <path d="M12 7V3H9M2 13h2m16 0h2M9 12v2m6-2v2" />
+        <rect x="4" y="7" width="16" height="13" rx="4" />
+      </svg>
+    </span>;
+  }
   const initial = name.charAt(0).toUpperCase();
 
   return (
-    <div className={`w-5 h-5 rounded-full ${bgColor} flex items-center justify-center text-white text-[10px] font-medium`}>
+    <div className="w-5 h-5 rounded-full bg-text-muted flex items-center justify-center text-white text-[10px] font-medium">
       {initial}
     </div>
   );
+}
+
+export function CommentCard({ author, header, children }: {
+  author: CommentAuthor;
+  header: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const background = author.type === 'agent' ? 'bg-accent/8 ring-1 ring-inset ring-accent/30' : 'bg-bg';
+  return <div className={`rounded-lg px-3 py-2.5 ${background}`}>
+    <div className="mb-1.5 flex flex-wrap items-center gap-2">
+      <AuthorAvatar {...author} />
+      <span className="text-xs font-semibold text-text">{author.name}</span>
+      {header}
+    </div>
+    <div className="pl-7 text-sm text-text">{children}</div>
+  </div>;
 }
 
 export function CommentBubble(props: CommentBubbleProps) {
@@ -100,16 +123,15 @@ export function CommentBubble(props: CommentBubbleProps) {
 
   return (
     <div className="px-1.5 py-1 first:pt-1.5 last:pb-1.5 group">
-      <div className="bg-bg rounded-lg px-3 py-2.5">
-        <div className="flex items-center gap-2 mb-1.5">
-          <AuthorAvatar name={comment.author.name} avatarUrl={comment.author.avatarUrl} type={comment.author.type} />
-          <span className="text-xs font-semibold text-text">{comment.author.name}</span>
+      <CommentCard
+        author={comment.author}
+        header={<>
           {comment.author.type === 'agent' && (
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-medium">bot</span>
           )}
           <span className="text-[11px] text-text-muted">{formatRelativeTime(comment.createdAt)}</span>
           {!isEditing && onEdit && onDelete && (
-            <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <button
                 onClick={() => {
                   skipInitialFocus.current = false;
@@ -129,8 +151,8 @@ export function CommentBubble(props: CommentBubbleProps) {
               </button>
             </div>
           )}
-        </div>
-        <div className="text-sm text-text pl-7">
+        </>}
+      >
         {isEditing ? (
           <div>
             <textarea
@@ -161,8 +183,7 @@ export function CommentBubble(props: CommentBubbleProps) {
         ) : (
           <MarkdownContent content={comment.body} />
         )}
-        </div>
-      </div>
+      </CommentCard>
     </div>
   );
 }
