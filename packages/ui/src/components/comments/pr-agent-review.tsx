@@ -11,6 +11,7 @@ export interface Answer {
   thread: string;
   version: string | null;
   confirmed: number;
+  recent: number;
   summary: string | null;
   suggestion: string | null;
 }
@@ -28,8 +29,11 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   const { data: results, isPending: loadingAnswers, isFetching } = useQuery({
     queryKey: [url], queryFn: ({ signal }) => apiFetch<Answer[]>(url, { signal }),
     enabled: enabled && !hidden,
-    refetchInterval: ({ state }) =>
-      state.status === 'error' || state.data?.some(answer => answer.summary === null) ? 3000 : false,
+    refetchInterval: ({ state }) => {
+      if (state.status === 'error') return 3000;
+      if (state.data?.some(answer => answer.recent)) return 250;
+      return state.data?.some(answer => answer.summary === null) ? 1000 : false;
+    },
   });
   const previousCompleted = useRef<Set<string> | null>(null);
   useEffect(() => {
