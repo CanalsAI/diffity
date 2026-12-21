@@ -4,8 +4,8 @@ import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity
 import { apiFetch } from '../../lib/api';
 import { Spinner } from '../icons/spinner';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
-import { AgentAccess, AgentAnswers, ReviewStale, type Answer, type ReviewAnswers } from './pr-agent-review';
-import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
+import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
+import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
@@ -66,17 +66,10 @@ export function savedReceipt(answer: Answer): Receipt | undefined {
   };
 }
 
-function otherBranchLabel(branch: string) {
-  return `The agent can only reply to this request on branch ${branch}.`;
-}
-
-function PrivateReceipt({ note, answer, earlier, onReply }: {
-  note: Receipt; answer?: Answer; earlier?: boolean; onReply?: () => void;
-}) {
+function PrivateReceipt({ note, answer, earlier, onReply }: { note: Receipt; answer?: Answer; earlier?: boolean; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   let label: React.ReactNode = note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
-  if (answer?.pendingBranch) label = otherBranchLabel(answer.pendingBranch);
-  else if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
+  if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
   else if (answer?.confirmed && answer.summary === null) {
     label = <AgentProgress>{note.status === 'queued' ? 'Queued · ' + waitingForReply : waitingForReply}</AgentProgress>;
   }
@@ -89,7 +82,7 @@ function PrivateReceipt({ note, answer, earlier, onReply }: {
 }
 
 export function LineConversation({ note, replies = [], lines, onReply }: {
-  note: Receipt; replies?: Receipt[]; lines: Lines; onReply?: (reply: Receipt) => void;
+  note: Receipt; replies?: Receipt[]; lines: Lines; onReply: (reply: Receipt) => void;
 }) {
   const answers = useContext(AgentAnswers);
   const [replyTo, setReplyTo] = useCommentDraftState<string | null>('follow-up:' + note.id + ':open', null);
@@ -99,12 +92,12 @@ export function LineConversation({ note, replies = [], lines, onReply }: {
     const answer = answers?.get(turn.id)?.summary;
     return answer ? [{ question: turn.body, answer }] : [];
   });
-  const ready = useContext(AgentAccess) === 'drafts' && onReply && conversation.length === turns.length;
+  const ready = reviewDraftsEnabled() && conversation.length === turns.length;
   return <div className="space-y-2">
     {turns.map(turn => <PrivateReceipt key={turn.id} note={turn} answer={answers?.get(turn.id)}
       onReply={ready && turn === latest && replyTo !== latest.id ? () => setReplyTo(latest.id) : undefined} />)}
     {ready && replyTo === latest.id && <PrActions lines={{ ...lines, conversation }} followUpTo={note.id}
-      onCancel={() => setReplyTo(null)} onSent={reply => { onReply?.(reply); setReplyTo(null); }} />}
+      onCancel={() => setReplyTo(null)} onSent={reply => { onReply(reply); setReplyTo(null); }} />}
   </div>;
 }
 
@@ -115,36 +108,30 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
-  const access = useContext(AgentAccess);
-  const agent = access === 'drafts' || access === 'direct';
+  const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
   const key = JSON.stringify(['review-action', review.url, review.revision, followUpTo ?? thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = lines ? (agent ? 'agent' : 'github') : null;
-  const [savedMode, setMode] = useCommentDraftState<Mode>(key + ':mode', null);
-  const mode = savedMode ?? initialMode;
+  const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
   const target = followUpTo ? 'follow-up:' + followUpTo : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
-  const [receipt, setReceipt] = useState<{
-    key: string; note: Receipt; replaces?: string; replacedBranch?: string | null;
-  } | null>(() => {
+  const [receipt, setReceipt] = useState<{ key: string; note: Receipt; replaces?: string } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
   });
+  const local = receipt?.key === receiptKey ? receipt : undefined;
   const client = useQueryClient();
   const [publicStatus, setPublicStatus] = useState('');
   const answers = useContext(AgentAnswers);
-  const local = receipt?.key === receiptKey ? receipt : undefined;
   const cached = answers?.get(thread?.url ?? '');
-  // Suppress the stale answer during a refetch, but show it again if we
-  // return to its branch or the agent has since replied to this version.
-  const replaced = local && cached && cached.request === local.replaces && cached.pendingBranch === local.replacedBranch;
-  const previous = replaced && !(cached.summary && cached.version === version) ? undefined : cached;
-  const answer = previous?.version === version ? previous : undefined;
+  // A just-sent question may have replaced the cached answer before the refetch finishes.
+  const previous = cached && cached.request === local?.replaces && !(cached.summary && cached.version === version) ? undefined : cached;
   const sent = previous && previous.request !== local?.note.id ? savedReceipt(previous) : local?.note;
-  const canSend = access === 'drafts' ? answers && (!answer?.confirmed || !!answer.pendingBranch) : !sent;
+  const answer = previous?.version === version ? previous : undefined;
+  const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
-  const suggestion = access === 'drafts' && answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
+  const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
     canReply(thread) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(thread && 'suggestion:' + thread.url, null);
   const outdatedEdit = edit && answers && (!suggestion || edit.storage !== storage);
@@ -164,8 +151,8 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     try {
       sessionStorage.removeItem(storage);
     } catch {}
-    client.setQueryData<ReviewAnswers>([answersUrl(review)], data => data && ({ ...data, answers: data.answers.map(row =>
-      row.request === answer.request && row.thread === answer.thread ? { ...row, suggestion: null } : row) }));
+    client.setQueryData<Answer[]>([answersUrl(review)], rows => rows?.map(row =>
+      row.request === answer.request && row.thread === answer.thread ? { ...row, suggestion: null } : row));
     setDismissed(answer.request);
     setEdit(null);
     void client.invalidateQueries({ queryKey: [answersUrl(review)] });
@@ -188,16 +175,16 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
         const text = draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
         try {
-          delivery = access === 'drafts'
-            ? await addressReview(review, thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }, draft.trim(), access)
+          delivery = reviewDraftsEnabled()
+            ? await addressReview(review, thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }, draft.trim())
                 .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
-            : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text), undefined, access) };
+            : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
         } catch (error) {
           if (!(error instanceof UnconfirmedDelivery) || !error.request) throw error;
           delivery = { id: error.request, status: 'unconfirmed' };
         }
         const note = { ...delivery, author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString() };
-        const receipt = { key: receiptKey, note, replaces: cached?.request, replacedBranch: cached?.pendingBranch };
+        const receipt = { key: receiptKey, note, replaces: cached?.request };
         if (thread) { try { sessionStorage.setItem(receiptKey, JSON.stringify(receipt)); } catch {} }
         setReceipt(receipt);
         onSent?.(note);
@@ -234,7 +221,6 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     },
   });
   function submit(kind: Action) {
-    if (kind === 'agent' && !agent) return;
     if (stale && (kind === 'agent' || (kind === 'github' && suggested))) return;
     if (!client.isMutating({ mutationKey })) mutation.mutate(kind);
   }
@@ -243,7 +229,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   const label = suggested ? 'Suggested GitHub reply' : current === 'agent' ? 'Private instructions for your workspace agent' : replyLabel;
   function resetComposer() {
     if (quote != null) return setQuote?.(null);
-    setMode(null);
+    setMode(initialMode);
     setDraft('');
   }
   function cancel() {
@@ -271,13 +257,9 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
         ariaLabel={current === 'agent' ? 'Instructions for workspace agent' : reply}
         placeholder={followUpTo ? 'Ask a follow-up privately' : current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
         submitLabel={current === 'agent' ? 'Send to agent' : reply}
-        submitDisabled={needsRefresh || (current === 'agent' && !agent)}
+        submitDisabled={needsRefresh}
         body={draft}
-        onChange={body => {
-          // Remember the intended recipient even if the file remounts on another branch.
-          if (!savedMode) setMode(current);
-          setDraft(body);
-        }}
+        onChange={setDraft}
         onSubmit={() => submit(current)}
         onCancel={cancel}
       >
@@ -307,9 +289,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
     {sent && thread && <PrivateReceipt note={sent} answer={previous} earlier={!answer} />}
     {answer && !answer.summary && !sent && !pending && <p role="status" className="text-xs text-text-secondary">
-      {answer.pendingBranch ? otherBranchLabel(answer.pendingBranch)
-        : answer.confirmed ? <AgentProgress>{waitingForReply}</AgentProgress>
-        : 'Delivery unconfirmed. Check the agent before sending again.'}
+      {answer.confirmed ? <AgentProgress>{waitingForReply}</AgentProgress> : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
     {previous?.summary && !sent && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {outdatedEdit && <div className="space-y-2 text-xs">
@@ -339,7 +319,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     </label>}
     <div className="flex flex-wrap gap-2">
       {current ? <>
-        <button className={primary} disabled={needsRefresh || (current === 'agent' && !agent) || (!text.trim() && !(current === 'agent' && thread))}
+        <button className={primary} disabled={needsRefresh || (!text.trim() && !(current === 'agent' && thread))}
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
         {suggested ? <button className={secondary} onClick={() => submit('dismiss')}>Dismiss</button>
           : <button className={secondary} onClick={cancel}>Cancel</button>}

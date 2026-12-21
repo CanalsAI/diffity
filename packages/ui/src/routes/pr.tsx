@@ -1,4 +1,4 @@
-import { AgentReview, AgentAnswers, EarlierAnswers, useReviewAnswers, type Answer } from '../components/comments/pr-agent-review';
+import { AgentReview, AgentAnswers, type Answer } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
 import { PrActions, LineConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
@@ -64,11 +64,9 @@ function BackToCheckout() {
 type Selection = { header: string; side: CommentSide; from: number; to: number; dragging: boolean };
 type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt; replies?: Receipt[] };
 
-function privateConversations(answers: Map<string, Answer> | undefined, revision: string) {
+function privateConversations(answers?: Map<string, Answer>) {
   const byFile = new Map<string, LineReceipt[]>();
-  const earlier: LineReceipt[] = [];
   const roots = new Map<string, LineReceipt>();
-  // The API returns newest first. A follow-up points to the first question, even on repeated selections.
   for (const answer of Array.from(answers?.values() ?? []).reverse()) {
     const anchor = answer.selection;
     if (!anchor) continue;
@@ -77,18 +75,15 @@ function privateConversations(answers: Map<string, Answer> | undefined, revision
     const parent = anchor.replyTo && roots.get(anchor.replyTo);
     if (parent) {
       (parent.replies ??= []).push(note);
-      continue;
-    }
-    const entry = { anchor, note };
-    roots.set(note.id, entry);
-    if (anchor.revision && anchor.revision !== revision) earlier.push(entry);
-    else {
+    } else {
+      const entry = { anchor, note };
+      roots.set(note.id, entry);
       const notes = byFile.get(anchor.path) ?? [];
       notes.push(entry);
       byFile.set(anchor.path, notes);
     }
   }
-  return { byFile, earlier };
+  return byFile;
 }
 
 function FileDiff(props: FileFrameProps & {
@@ -242,22 +237,6 @@ function FileDiff(props: FileFrameProps & {
   );
 }
 
-function EarlierConversations({ revision }: { revision: string }) {
-  const { url, enabled } = useContext(EarlierAnswers);
-  const { data, error } = useReviewAnswers(url, enabled);
-  const answers = useMemo(() => new Map(data?.answers.map(a => [a.thread, a])), [data]);
-  const { earlier } = useMemo(() => privateConversations(answers, revision), [answers, revision]);
-  if (!data) return <p role="status">{error ? 'Could not load private conversations.' : 'Loading private conversations…'}</p>;
-  return <AgentAnswers value={answers}>
-    {earlier.map(({ anchor, note, replies }) => (
-      <div key={note.id} className="space-y-2 py-2">
-        <p className="break-all text-sm text-text-secondary">Outdated · {anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.end !== anchor.start && '–' + anchor.end}</p>
-        <LineConversation note={note} replies={replies} lines={anchor} />
-      </div>
-    ))}
-  </AgentAnswers>;
-}
-
 class RevisionConflict extends Error {}
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
@@ -327,13 +306,11 @@ function ReviewDiff({ review, viewport, banner }: {
   }, [review.patch, revision]);
   const { files } = diff;
   const { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
-  const [openedConversation, setOpenedConversation] = useState(false);
-  const [openedPrivate, setOpenedPrivate] = useState(false);
-  const [openedEarlier, setOpenedEarlier] = useState(false);
   const answers = useContext(AgentAnswers);
-  const privateNotes = useMemo(() => privateConversations(answers, revision), [answers, revision]);
-  const { count: earlierCount } = useContext(EarlierAnswers);
-  const conversationCount = conversation.length + earlier.length + earlierCount;
+  const privateNotes = useMemo(() => privateConversations(answers), [answers]);
+  const [openedConversation, setOpenedConversation] = useState(false);
+  const [openedEarlier, setOpenedEarlier] = useState(false);
+  const conversationCount = conversation.length + earlier.length;
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   function initialViewed() {
     try {
@@ -402,10 +379,6 @@ function ReviewDiff({ review, viewport, banner }: {
         {openedConversation && <div className="space-y-2 px-4 pb-3">
           <PrActions />
           {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
-          {earlierCount > 0 && <details open={openedPrivate} onToggle={e => setOpenedPrivate(e.currentTarget.open)}>
-            <summary className="cursor-pointer py-2 font-medium">Earlier private conversations ({earlierCount})</summary>
-            {openedPrivate && <EarlierConversations revision={revision} />}
-          </details>}
           {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
             <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
             {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
@@ -417,7 +390,7 @@ function ReviewDiff({ review, viewport, banner }: {
           positionKey={'diffity-position:pr:' + review.url}
           renderFile={props => {
             const path = getFilePath(props.file);
-            return <FileDiff {...props} prUrl={review.url} saved={privateNotes.byFile.get(path)} inline={inline} fileThreads={fileThreads.get(path)}
+            return <FileDiff {...props} prUrl={review.url} saved={privateNotes.get(path)} inline={inline} fileThreads={fileThreads.get(path)}
               forceRenderLargeDiff={props.forceRenderLargeDiff || openInlineFiles.has(path)} />;
           }}
         />

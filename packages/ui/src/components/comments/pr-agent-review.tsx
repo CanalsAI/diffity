@@ -1,85 +1,21 @@
-import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PublishedReview } from '@diffity/github';
 import { useCommentDraftState } from './comment-drafts';
 import { reviewHost } from '../../hooks/use-review-host';
 import { apiFetch } from '../../lib/api';
-import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, initialAccess, type Lines } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled, type Lines } from '../../lib/pr-agent';
 
 export interface Answer {
   request: string;
   thread: string;
   version: string | null;
   confirmed: number;
-  pendingBranch?: string | null;
   summary: string | null;
   suggestion: string | null;
   instructions?: string;
   created?: number;
   selection?: Lines;
-}
-
-export interface ReviewAnswers { answers: Answer[]; earlierCount: number }
-export const AgentAccess = createContext<ReturnType<typeof initialAccess>>('none');
-export const EarlierAnswers = createContext({ url: '', count: 0, enabled: false });
-
-function useCheckout(pr: string) {
-  const [access, setAccess] = useState(initialAccess);
-  const [checking, setChecking] = useState(false);
-  useEffect(() => {
-    const host = reviewHost();
-    if (!host) return;
-    function receive(event: MessageEvent) {
-      const data = event.data;
-      if (event.source !== window.parent || event.origin !== host!.origin || data?.source !== 'diffity-host' ||
-          data.kind !== 'review-checkout' || data.pr !== pr) return;
-      if (data.mode === 'checking') setChecking(true);
-      else if (['drafts', 'direct', 'history', 'none'].includes(data.mode)) {
-        setAccess(data.mode);
-        setChecking(false);
-      }
-    }
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [pr]);
-  return { access, checking };
-}
-
-export function useReviewAnswers(url: string, enabled: boolean) {
-  const query = useQuery({
-    queryKey: [url], queryFn: ({ signal }) => apiFetch<ReviewAnswers>(url, { signal }), enabled,
-    refetchInterval: ({ state }) => state.status === 'error' ? 3000 : false,
-  });
-  const { data, refetch, isFetching } = query;
-  useEffect(() => {
-    if (!enabled || isFetching || !data) return;
-    const pending = data.answers.filter(a => a.summary === null && !a.pendingBranch);
-    if (!pending.length) return;
-    const ids = [...new Set(pending.map(a => a.request))];
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: number;
-    async function check() {
-      try {
-        // Keep request URLs bounded even when many questions are outstanding.
-        const waiting = new Map<string, number>();
-        for (let i = 0; i < ids.length; i += 100) {
-          const rows = await apiFetch<Pick<Answer, 'thread' | 'confirmed'>[]>(url + '&pending=' + ids.slice(i, i + 100).join(','), { signal });
-          for (const row of rows) waiting.set(row.thread, row.confirmed);
-        }
-        if (pending.some(a => waiting.get(a.thread) !== a.confirmed)) {
-          if (!signal.aborted) void refetch();
-          return;
-        }
-      } catch {
-        // Retry transient failures without reloading the conversation history.
-      }
-      if (!signal.aborted) timer = window.setTimeout(check, 3000);
-    }
-    timer = window.setTimeout(check, 3000);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [enabled, isFetching, data, url, refetch]);
-  return query;
 }
 
 type StaleReason = 'refreshing' | 'revision' | 'failed' | null;
@@ -89,26 +25,42 @@ export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undef
 export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   review: PublishedReview; hidden: boolean; stale: StaleReason; onAnswered: () => void; children: ReactNode;
 }) {
-  const { access, checking } = useCheckout(review.url);
-  const enabled = !checking && access === 'drafts';
-  const historyOnly = access === 'history';
+  const enabled = reviewDraftsEnabled();
+  const historyOnly = !!reviewHost() && new URLSearchParams(location.search).get('reviewHistory') === '1';
   const url = answersUrl(review) + (historyOnly ? '&reviewHistory=1' : '');
   const client = useQueryClient();
-  const active = !checking && !hidden && (enabled || historyOnly);
-  const { data, isPending: loadingAnswers, isFetching } = useReviewAnswers(url, active);
-  const results = data?.answers;
   const previousCompleted = useRef<Set<string> | null>(null);
+  const { data: results, isPending: loadingAnswers, isFetching } = useQuery({
+    queryKey: [url],
+    queryFn: async ({ signal }) => {
+      // Only poll outstanding requests. Always reload the review on resume or after a send.
+      const state = client.getQueryState<Answer[]>([url]);
+      if (previousCompleted.current && state?.data && !state.isInvalidated) {
+        const waiting = state.data.filter(a => a.summary === null);
+        const ids = [...new Set(waiting.map(a => a.request))];
+        if (ids.length && ids.length <= 100) {
+          const pending = await apiFetch<Pick<Answer, 'thread' | 'confirmed'>[]>(url + '&pending=' + ids.join(','), { signal });
+          const statuses = new Map(pending.map(a => [a.thread, a.confirmed]));
+          if (statuses.size === waiting.length && waiting.every(a => statuses.get(a.thread) === a.confirmed)) return state.data;
+        }
+      }
+      return apiFetch<Answer[]>(url, { signal });
+    },
+    enabled: (enabled || historyOnly) && !hidden,
+    refetchInterval: ({ state }) =>
+      state.status === 'error' || state.data?.some(answer => answer.summary === null) ? 3000 : false,
+  });
   useEffect(() => {
     // The host refreshes the PR on resume. Ignore cached answers until the first fresh read.
-    if (!active) { previousCompleted.current = null; return; }
+    if (hidden) { previousCompleted.current = null; return; }
     if (isFetching || !results) return;
     const before = previousCompleted.current;
     const completed = completedReviewRequests(results);
     previousCompleted.current = completed;
     if (before && [...completed].some(id => !before.has(id))) onAnswered();
-  }, [active, isFetching, results, onAnswered]);
+  }, [hidden, isFetching, results, onAnswered]);
   const answers = useMemo(() => new Map(results?.map(a => [a.thread, a])), [results]);
-  const threads = useMemo(() => enabled && results && !stale ? bulkThreads(review.threads, answers) : [], [enabled, review.threads, answers, results, stale]);
+  const threads = useMemo(() => results && !stale ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results, stale]);
   const dialog = useRef<HTMLDialogElement>(null);
   const [instructions, setInstructions] = useCommentDraftState('bulk:draft', '');
   const threadSends = useMemo<MutationFilters>(() => ({
@@ -117,7 +69,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   const sendingThread = useIsMutating(threadSends) > 0;
   const { mutate, isPending, error, reset, variables } = useMutation({
     mutationKey: ['address-all', url],
-    mutationFn: (text: string) => addressReview(review, threads, text.trim(), access),
+    mutationFn: (text: string) => addressReview(review, threads, text.trim()),
     onSettled: () => client.invalidateQueries({ queryKey: [url] }),
     onSuccess: () => { dialog.current?.close(); setInstructions(''); },
     onError: () => { if (!dialog.current?.open) dialog.current?.showModal(); },
@@ -137,12 +89,12 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
     reset();
   }
   const sendAll = useCallback((text: string) => {
-    if (!enabled || !threads.length || client.isMutating(threadSends) || client.isMutating({ mutationKey: ['address-all', url] })) return;
+    if (client.isMutating(threadSends) || client.isMutating({ mutationKey: ['address-all', url] })) return;
     mutate(text);
-  }, [enabled, threads, client, threadSends, url, mutate]);
+  }, [client, threadSends, url, mutate]);
   const waiting = review.threads.some(thread => {
     const answer = answers.get(thread.url);
-    return !thread.isResolved && answer?.summary === null && !answer.pendingBranch && answer.version === conversationVersion(thread);
+    return !thread.isResolved && answer?.summary === null && answer.version === conversationVersion(thread);
   });
   const status = isPending || sendingThread ? 'Sending…' : !threads.length && waiting ? 'Waiting for agent' : '';
   useEffect(() => {
@@ -162,12 +114,8 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
     return () => window.removeEventListener('message', receive);
   }, [enabled, hidden, review, threads, status, sendAll]);
 
-  return <AgentAnswers.Provider value={(enabled || historyOnly) && loadingAnswers ? undefined : answers}>
-    <AgentAccess value={checking ? 'none' : access}>
-      <EarlierAnswers value={{ url: url + '&earlier=1', count: data?.earlierCount ?? 0, enabled: active }}>
-        <ReviewStale value={stale}>{children}</ReviewStale>
-      </EarlierAnswers>
-    </AgentAccess>
+  return <AgentAnswers.Provider value={enabled && loadingAnswers ? undefined : answers}>
+    <ReviewStale value={stale}>{children}</ReviewStale>
     <dialog ref={dialog} onCancel={e => { e.preventDefault(); if (!isPending) cancelInstructions(); }}
       className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
       <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (threads.length) sendAll(instructions); }}>

@@ -3,11 +3,7 @@ import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
 
-export type Lines = ReturnType<typeof selectedLines> & {
-  revision?: string;
-  replyTo?: string;
-  conversation?: { question: string; answer: string }[];
-};
+export type Lines = ReturnType<typeof selectedLines> & { revision?: string; replyTo?: string; conversation?: { question: string; answer: string }[] };
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
 export function canReply(thread?: PublishedThread) {
@@ -30,9 +26,9 @@ export class UnconfirmedDelivery extends Error {
   }
 }
 
-export function sendAgent(review: PublishedReview, message: string, request?: string, access = initialAccess()): Promise<'sent' | 'queued'> {
+export function sendAgent(review: PublishedReview, message: string, request?: string): Promise<'sent' | 'queued'> {
   const host = reviewHost();
-  if (!host || (access !== 'drafts' && access !== 'direct')) throw new Error('Open the PR from your workspace to send to its agent.');
+  if (!host || new URLSearchParams(location.search).get('workspaceAgent') !== '1') throw new Error('Open the PR from your workspace to send to its agent.');
   const requestId = crypto.randomUUID();
   const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message, request };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 110_000) throw new Error('This conversation is too large. Select the relevant lines and send those instead.');
@@ -67,12 +63,9 @@ export function canAddress(thread: PublishedThread) {
   return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
 }
 
-export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number; pendingBranch?: string | null }>) {
-  return threads.filter(t => {
-    const answer = answers?.get(t.url);
-    return t.id && !t.isOutdated && canAddress(t) &&
-      (!answer?.confirmed || answer.pendingBranch || answer.version !== conversationVersion(t));
-  });
+export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number }>) {
+  return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
+    (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
 }
 
 type AgentResult = { request: string; thread: string; summary: string | null };
@@ -86,11 +79,9 @@ export function completedReviewRequests(answers: AgentResult[]) {
   return completed;
 }
 
-export function initialAccess(): 'none' | 'drafts' | 'direct' | 'history' {
-  if (!reviewHost()) return 'none';
+export function reviewDraftsEnabled() {
   const params = new URLSearchParams(location.search);
-  if (params.get('workspaceAgent') === '1') return params.get('reviewDrafts') === '1' ? 'drafts' : 'direct';
-  return params.get('reviewHistory') === '1' ? 'history' : 'none';
+  return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
 }
 
 export function answersUrl(review: PublishedReview) {
@@ -104,14 +95,12 @@ export function privateAction<T>(review: PublishedReview, body: unknown) {
   });
 }
 
-export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string, access = initialAccess()) {
+export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string) {
   const context = Array.isArray(target)
     ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
     : { selection: target };
-  const { id } = await privateAction<{ id: string }>(review, {
-    ...context, instructions: Array.isArray(target) && !instructions.trim() ? defaultRequest : instructions,
-  });
-  const status = await sendAgent(review, '', id, access).catch(async error => {
+  const { id } = await privateAction<{ id: string }>(review, { ...context, instructions: instructions || defaultRequest });
+  const status = await sendAgent(review, '', id).catch(async error => {
     if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
     throw error;
   });
