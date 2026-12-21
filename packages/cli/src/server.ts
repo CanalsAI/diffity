@@ -32,6 +32,7 @@ import {
   revertFile,
   revertHunk,
   getRefCapabilities,
+  getCurrentBranch,
   getHeadHash,
   isDirty,
   getTree,
@@ -219,6 +220,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   }
 
   const githubRemote = detectGitHubRemote();
+  let verifiedFork: { pr: string; branch: string; until: number } | undefined;
   const uiDir = join(__dirname, 'ui/client');
 
   let editorAvailable: 'vscode' | null = null;
@@ -481,20 +483,28 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const [, owner, repo, number] = match;
-          if (agentHead !== null && !write) {
-            const pending = url.searchParams.get('pending');
-            sendJson(res, pending ? pendingAnswers(pr, pending.split(',')) : getAnswers(pr, agentHead, url.searchParams.get('reviewHistory') === '1',
-              url.searchParams.get('revision') ?? undefined));
-            return;
-          }
           const origin = githubRemote.owner + '/' + githubRemote.repo;
-          if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase() && (await fetchGitHubDetails())?.prUrl !== pr) {
-            sendError(res, 403, 'This PR does not belong to this checkout');
-            return;
+          const pending = agentHead !== null && !write && url.searchParams.get('pending');
+          if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase()) {
+            // Only status polls may reuse a fork check, so polling doesn't run gh every three seconds.
+            const branch = getCurrentBranch();
+            if (!pending || verifiedFork?.pr !== pr || verifiedFork.branch !== branch || verifiedFork.until <= Date.now()) {
+              if ((await fetchGitHubDetails())?.prUrl !== pr) {
+                verifiedFork = undefined;
+                sendError(res, 403, 'This PR does not belong to this checkout');
+                return;
+              }
+              verifiedFork = { pr, branch, until: Date.now() + 60_000 };
+            }
           }
           if (agentHead !== null) {
             if (!/^[a-f0-9]{40}$/.test(agentHead)) {
               sendError(res, 400, 'Invalid reviewed commit');
+              return;
+            }
+            if (!write) {
+              sendJson(res, pending ? pendingAnswers(pr, pending.split(',')) : getAnswers(pr, agentHead,
+                url.searchParams.get('reviewHistory') === '1', url.searchParams.get('revision') ?? undefined));
               return;
             }
             try {
