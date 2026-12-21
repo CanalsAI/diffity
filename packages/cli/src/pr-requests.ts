@@ -83,14 +83,14 @@ interface Answer {
   thread: string;
   version: string | null;
   confirmed: number;
-  recent: number;
+  pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
 }
 
 export function getAnswers(pr: string, head: string) {
   const rows = getDb().prepare(`SELECT request, thread, summary, suggestion, json_extract(context, '$.version') AS version,
-    summary IS NULL AND created > unixepoch('now', '-30 seconds') AS recent,
+    CASE WHEN summary IS NULL THEN unixepoch() - created END AS pendingSeconds,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM pr_requests WHERE pr = ? AND branch = ? AND (thread != request OR head = ?)
       AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day')) ORDER BY rowid DESC`)

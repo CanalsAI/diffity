@@ -89,7 +89,7 @@ function getCommentsForThreads(threadIds: string[]): Map<string, ThreadComment[]
   const db = getDb();
   const placeholders = threadIds.map(() => '?').join(', ');
   const rows = db.prepare(
-    `SELECT * FROM comments WHERE thread_id IN (${placeholders}) ORDER BY created_at ASC`
+    `SELECT * FROM comments WHERE thread_id IN (${placeholders}) ORDER BY created_at ASC, rowid ASC`
   ).all(...threadIds) as CommentRow[];
 
   const map = new Map<string, ThreadComment[]>();
@@ -173,7 +173,7 @@ export function getThreadsForSession(sessionId: string, status?: ThreadStatus): 
     FROM comment_threads t
     LEFT JOIN comments c ON c.thread_id = t.id
     ${where}
-    ORDER BY t.created_at ASC, c.created_at ASC
+    ORDER BY t.created_at ASC, c.created_at ASC, c.rowid ASC
   `).all(...params) as JoinedRow[];
 
   const threads = new Map<string, Thread>();

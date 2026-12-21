@@ -28,17 +28,17 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('only recently submitted, unanswered requests need fast polling', () => {
+test('reports request age using the database clock for polling backoff', () => {
   const selection = { path: 'a.ts', side: 'new' as const, start: 1, end: 1, snippet: 'return a;' };
   const ask = () => createRequest(pr, head, { instructions: 'Why?', selection }).id;
   const older = ask();
   getDb().prepare('UPDATE pr_requests SET created = created - 31 WHERE request = ?').run(older);
   const current = ask();
-  const recent = () => getAnswers(pr, head).filter(row => row.recent).map(row => row.request);
-  assert.deepEqual(recent(), [current]);
+  const pending = (id: string) => getAnswers(pr, head).find(row => row.request === id)!.pendingSeconds;
+  assert.ok(pending(older)! >= 31);
+  assert.ok(pending(current)! < 30);
   answerRequest(current, '1', 'Explained');
-  assert.deepEqual(recent(), []);
-  assert.equal(getAnswers(pr, head).find(row => row.request === older)?.summary, null);
+  assert.equal(pending(current), null);
 });
 
 function suggestion(threadNumber: number) {

@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Command } from 'commander';
 import { registerAgentCommands } from '../src/agent.js';
-import { closeDb } from '../src/db.js';
+import { closeDb, getDb } from '../src/db.js';
 import { findOrCreateSession } from '../src/session.js';
-import { addReply, createThread, editComment, getThread, updateThreadStatus } from '../src/threads.js';
+import { addReply, createThread, editComment, getThread, threadVersion, updateThreadStatus } from '../src/threads.js';
 
 test('local Resolve previews pending conversations and replies only to unchanged questions', t => {
   const cwd = process.cwd();
@@ -52,7 +52,9 @@ test('local Resolve previews pending conversations and replies only to unchanged
   assert.equal(getThread(question.id)?.status, 'open');
   assert.deepEqual(preview(), []);
   addReply(question.id, 'Why?', user);
+  getDb().prepare('UPDATE comments SET created_at = ? WHERE thread_id = ?').run(question.createdAt, question.id);
   const [followUp] = preview();
+  assert.equal(followUp.version, threadVersion(getThread(question.id)!));
   assert.deepEqual(followUp.comments.map((c: { body: string }) => c.body), ['What is the limit?', '50', 'Why?']);
   updateThreadStatus(question.id, 'resolved');
   assert.throws(() => reply(followUp.version), /Thread changed/);
