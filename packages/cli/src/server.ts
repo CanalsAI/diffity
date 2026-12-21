@@ -494,7 +494,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
                 sendError(res, 403, 'This PR does not belong to this checkout');
                 return;
               }
-              verifiedFork = { pr, branch, until: Date.now() + 60_000 };
+              verifiedFork = branch === 'HEAD' ? undefined : { pr, branch, until: Date.now() + 60_000 };
             }
           }
           if (agentHead !== null) {
