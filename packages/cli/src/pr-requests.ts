@@ -6,7 +6,7 @@ import { getDb } from './db.js';
 interface RequestBody {
   instructions: string;
   threads?: PublishedThread[];
-  selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string };
+  selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string; replyTo?: string; revision?: string };
 }
 
 export function createRequest(pr: string, head: string, { instructions, threads, selection }: RequestBody) {
@@ -17,8 +17,9 @@ export function createRequest(pr: string, head: string, { instructions, threads,
   const insert = db.prepare(`INSERT INTO pr_requests
     (request, item, pr, head, branch, instructions, thread, context, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())`);
   if (selection) {
-    const { path, side, start, end, snippet } = selection;
+    const { path, side, start, end, snippet, replyTo, revision } = selection;
     if (threads || !instructions.trim() || typeof path !== 'string' || !path || typeof snippet !== 'string' ||
+        (replyTo !== undefined && typeof replyTo !== 'string') || (revision !== undefined && typeof revision !== 'string') ||
         !['old', 'new'].includes(side) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
       throw new Error('Expected a selection and instructions.');
     }
@@ -64,13 +65,12 @@ export function answerRequest(id: string, item: string, summary: string, suggest
     throw new Error('Expected an item, private summary and optional suggestion of at most 65,536 characters.');
   }
   const result = getDb().prepare(`UPDATE pr_requests SET summary = ?, suggestion = CASE WHEN thread != request THEN ? END,
-    context = json_object('url', thread, 'version', json_extract(context, '$.version'),
-      'observedAt', json_extract(context, '$.observedAt'))
+    context = CASE WHEN thread = request THEN json_remove(context, '$.selection.conversation')
+      ELSE json_object('url', thread, 'version', json_extract(context, '$.version'),
+        'observedAt', json_extract(context, '$.observedAt')) END
     WHERE request = ? AND item = ? AND branch = ? AND summary IS NULL`)
     .run(summary.trim(), suggestion?.trim() || null, id, item, getCurrentBranch());
   if (!result.changes) throw new Error('Unknown or already answered request item in this checkout.');
-  getDb().prepare(`UPDATE pr_requests SET instructions = ''
-    WHERE request = ? AND NOT EXISTS (SELECT 1 FROM pr_requests WHERE request = ? AND summary IS NULL)`).run(id, id);
 }
 
 export function confirmDelivery(pr: string, request: string) {
@@ -85,21 +85,64 @@ interface Answer {
   confirmed: number;
   summary: string | null;
   suggestion: string | null;
+  instructions: string;
+  created: number;
+  selection?: RequestBody['selection'];
 }
 
-export function getAnswers(pr: string, head: string) {
-  const rows = getDb().prepare(`SELECT request, thread, summary, suggestion, json_extract(context, '$.version') AS version,
+interface AnswerScope {
+  revision?: string;
+  earlier?: boolean;
+  thread?: string;
+  branch?: string;
+}
+
+const visible = `pr = @pr AND (@history OR branch = @branch)
+  AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day'))`;
+const outdated = `thread = request AND json_extract(context, '$.selection.revision') != @revision`;
+
+export function getAnswers(pr: string, head: string, historyOnly = false, scope: AnswerScope = {}) {
+  const { revision, earlier, thread, branch = historyOnly ? '' : getCurrentBranch() } = scope;
+  const filter = thread ? 'thread = @thread' : earlier ? outdated :
+    `thread != request OR json_extract(context, '$.selection.revision') = @revision
+      OR (json_extract(context, '$.selection.revision') IS NULL AND head = @head)
+      OR (@revision IS NULL AND json_extract(context, '$.selection.revision') IS NOT NULL)`;
+  const rows = getDb().prepare(`SELECT request, thread, summary, CASE WHEN NOT @history THEN suggestion END AS suggestion, instructions, created,
+    json_extract(context, '$.version') AS version,
+    json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
-    FROM pr_requests WHERE pr = ? AND branch = ? AND (thread != request OR head = ?)
-      AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day')) ORDER BY rowid DESC`)
-    .all(pr, getCurrentBranch(), head) as Answer[];
+    FROM pr_requests WHERE ${visible} AND (${filter}) ORDER BY rowid DESC`)
+    .all({ pr, head, branch, history: Number(historyOnly), revision: revision ?? null, thread }) as (Answer & { anchor: string | null })[];
   const answers = new Map<string, Answer>();
-  for (const row of rows) {
+  for (const { anchor, ...row } of rows) {
+    if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
     const latest = answers.get(row.thread);
     // A late answer to an earlier attempt still applies to the same conversation.
     if (!latest || (row.version === latest.version && !latest.summary && row.summary)) answers.set(row.thread, row);
   }
   return [...answers.values()];
+}
+
+export function reviewAnswers(pr: string, head: string, historyOnly: boolean, revision: string, earlier: boolean) {
+  const branch = historyOnly ? '' : getCurrentBranch();
+  const answers = getAnswers(pr, head, historyOnly, { revision, earlier, branch });
+  const { count } = earlier ? { count: 0 } : getDb().prepare(`SELECT count(*) AS count FROM pr_requests
+    WHERE ${visible} AND ${outdated} AND json_extract(context, '$.selection.replyTo') IS NULL`)
+    .get({ pr, history: Number(historyOnly), branch, revision }) as { count: number };
+  return { answers, earlierCount: count };
+}
+
+// Read only the requested items and retries of those same threads. A late answer
+// to a previous attempt also ends the wait for this version of a conversation.
+export function pendingAnswers(pr: string, historyOnly: boolean, ids: string[]) {
+  // Start with the IDs so SQLite uses the request key instead of scanning every row for the PR.
+  return getDb().prepare(`SELECT thread, json_extract(context, '$.delivered') IS 1 AS confirmed
+    FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
+    WHERE ${visible} AND summary IS NULL
+      AND (thread = request OR NOT EXISTS (
+        SELECT 1 FROM pr_requests WHERE ${visible} AND thread = pending.thread AND
+          (rowid > pending.rowid OR (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
+      ))`).all({ pr, history: Number(historyOnly), branch: historyOnly ? '' : getCurrentBranch(), ids: JSON.stringify(ids) });
 }
 
 export function cancelRequest(pr: string, request: string) {
@@ -117,7 +160,7 @@ export async function publishSuggestion(pr: string, head: string, draft: { reque
   const { request, thread } = draft;
   const branch = getCurrentBranch();
   const original = db.transaction(() => {
-    const row = getAnswers(pr, head).find(answer => answer.thread === thread);
+    const row = getAnswers(pr, head, false, { thread, branch })[0];
     if (row?.request !== request || !row?.suggestion) {
       throw new Error('This draft is no longer available. Refresh the PR.');
     }

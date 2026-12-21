@@ -3,7 +3,11 @@ import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
 
-export type Lines = ReturnType<typeof selectedLines> & { conversation?: { question: string; answer: string }[] };
+export type Lines = ReturnType<typeof selectedLines> & {
+  revision?: string;
+  replyTo?: string;
+  conversation?: { question: string; answer: string }[];
+};
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
 export function canReply(thread?: PublishedThread) {
@@ -26,9 +30,9 @@ export class UnconfirmedDelivery extends Error {
   }
 }
 
-export function sendAgent(review: PublishedReview, message: string, request?: string): Promise<'sent' | 'queued'> {
+export function sendAgent(review: PublishedReview, message: string, request?: string, access = initialAccess()): Promise<'sent' | 'queued'> {
   const host = reviewHost();
-  if (!host || new URLSearchParams(location.search).get('workspaceAgent') !== '1') throw new Error('Open the PR from your workspace to send to its agent.');
+  if (!host || (access !== 'drafts' && access !== 'direct')) throw new Error('Open the PR from your workspace to send to its agent.');
   const requestId = crypto.randomUUID();
   const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message, request };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 110_000) throw new Error('This conversation is too large. Select the relevant lines and send those instead.');
@@ -79,13 +83,15 @@ export function completedReviewRequests(answers: AgentResult[]) {
   return completed;
 }
 
-export function reviewDraftsEnabled() {
+export function initialAccess(): 'none' | 'drafts' | 'direct' | 'history' {
+  if (!reviewHost()) return 'none';
   const params = new URLSearchParams(location.search);
-  return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
+  if (params.get('workspaceAgent') === '1') return params.get('reviewDrafts') === '1' ? 'drafts' : 'direct';
+  return params.get('reviewHistory') === '1' ? 'history' : 'none';
 }
 
 export function answersUrl(review: PublishedReview) {
-  return '/api/github/published-review?' + new URLSearchParams({ pr: review.url, agentHead: review.head });
+  return '/api/github/published-review?' + new URLSearchParams({ pr: review.url, agentHead: review.head, revision: review.revision });
 }
 
 export function privateAction<T>(review: PublishedReview, body: unknown) {
@@ -95,12 +101,12 @@ export function privateAction<T>(review: PublishedReview, body: unknown) {
   });
 }
 
-export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string) {
+export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string, access = initialAccess()) {
   const context = Array.isArray(target)
     ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
     : { selection: target };
   const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
-  const status = await sendAgent(review, '', id).catch(async error => {
+  const status = await sendAgent(review, '', id, access).catch(async error => {
     if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
     throw error;
   });

@@ -1,4 +1,4 @@
-import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, publishSuggestion } from './pr-requests.js';
+import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, reviewAnswers, publishSuggestion } from './pr-requests.js';
 import {
   createServer,
   type IncomingMessage,
@@ -32,6 +32,7 @@ import {
   revertFile,
   revertHunk,
   getRefCapabilities,
+  getCurrentBranch,
   getHeadHash,
   isDirty,
   getTree,
@@ -219,6 +220,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   }
 
   const githubRemote = detectGitHubRemote();
+  let verifiedFork: { pr: string; branch: string; until: number } | undefined;
   const uiDir = join(__dirname, 'ui/client');
 
   let editorAvailable: 'vscode' | null = null;
@@ -481,13 +483,25 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const [, owner, repo, number] = match;
-          if (agentHead !== null && !write) {
-            sendJson(res, getAnswers(pr, agentHead));
-            return;
-          }
           const origin = githubRemote.owner + '/' + githubRemote.repo;
-          if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase() && (await fetchGitHubDetails())?.prUrl !== pr) {
-            sendError(res, 403, 'This PR does not belong to this checkout');
+          const pending = agentHead !== null && !write && url.searchParams.get('pending');
+          if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase()) {
+            // Polling a verified fork should not shell out to GitHub every three seconds.
+            const branch = getCurrentBranch();
+            if (!pending || verifiedFork?.pr !== pr || verifiedFork.branch !== branch || verifiedFork.until <= Date.now()) {
+              if ((await fetchGitHubDetails())?.prUrl !== pr) {
+                sendError(res, 403, 'This PR does not belong to this checkout');
+                return;
+              }
+              verifiedFork = { pr, branch, until: Date.now() + 60_000 };
+            }
+          }
+          if (agentHead !== null && !write) {
+            const history = url.searchParams.get('reviewHistory') === '1';
+            const revision = url.searchParams.get('revision');
+            if (pending) sendJson(res, pendingAnswers(pr, history, pending.split(',')));
+            else if (revision) sendJson(res, reviewAnswers(pr, agentHead, history, revision, url.searchParams.get('earlier') === '1'));
+            else sendJson(res, getAnswers(pr, agentHead, history));
             return;
           }
           if (agentHead !== null) {
