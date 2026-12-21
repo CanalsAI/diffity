@@ -485,9 +485,10 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const [, owner, repo, number] = match;
           const origin = githubRemote.owner + '/' + githubRemote.repo;
           const pending = agentHead !== null && !write && url.searchParams.get('pending');
+          let branch: string | undefined;
           if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase()) {
             // Polling a verified fork should not shell out to GitHub every three seconds.
-            const branch = getCurrentBranch();
+            branch = getCurrentBranch();
             if (!pending || verifiedFork?.pr !== pr || verifiedFork.branch !== branch || verifiedFork.until <= Date.now()) {
               if ((await fetchGitHubDetails())?.prUrl !== pr) {
                 sendError(res, 403, 'This PR does not belong to this checkout');
@@ -499,7 +500,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           if (agentHead !== null && !write) {
             const history = url.searchParams.get('reviewHistory') === '1';
             const revision = url.searchParams.get('revision');
-            if (pending) sendJson(res, pendingAnswers(pr, pending.split(',')));
+            if (pending) sendJson(res, pendingAnswers(pr, pending.split(','), branch));
             else if (revision) sendJson(res, reviewAnswers(pr, agentHead, history, revision, url.searchParams.get('earlier') === '1'));
             else sendJson(res, getAnswers(pr, agentHead, history));
             return;

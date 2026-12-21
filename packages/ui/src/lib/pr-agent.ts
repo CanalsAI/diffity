@@ -67,9 +67,12 @@ export function canAddress(thread: PublishedThread) {
   return !thread.isResolved && !thread.comments[0]?.own && !thread.comments.at(-1)?.own;
 }
 
-export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number }>) {
-  return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
-    (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
+export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number; pendingBranch?: string | null }>) {
+  return threads.filter(t => {
+    const answer = answers?.get(t.url);
+    return t.id && !t.isOutdated && canAddress(t) &&
+      (!answer?.confirmed || answer.pendingBranch || answer.version !== conversationVersion(t));
+  });
 }
 
 type AgentResult = { request: string; thread: string; summary: string | null };

@@ -11,6 +11,7 @@ export interface Answer {
   thread: string;
   version: string | null;
   confirmed: number;
+  pendingBranch?: string | null;
   summary: string | null;
   suggestion: string | null;
   instructions?: string;
@@ -52,7 +53,7 @@ export function useReviewAnswers(url: string, enabled: boolean) {
   const { data, refetch, isFetching } = query;
   useEffect(() => {
     if (!enabled || isFetching || !data) return;
-    const pending = data.answers.filter(a => a.summary === null);
+    const pending = data.answers.filter(a => a.summary === null && !a.pendingBranch);
     if (!pending.length) return;
     const ids = [...new Set(pending.map(a => a.request))];
     const controller = new AbortController();
@@ -141,7 +142,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   }, [enabled, threads, client, threadSends, url, mutate]);
   const waiting = review.threads.some(thread => {
     const answer = answers.get(thread.url);
-    return !thread.isResolved && answer?.summary === null && answer.version === conversationVersion(thread);
+    return !thread.isResolved && answer?.summary === null && !answer.pendingBranch && answer.version === conversationVersion(thread);
   });
   const status = isPending || sendingThread ? 'Sending…' : !threads.length && waiting ? 'Waiting for agent' : '';
   useEffect(() => {

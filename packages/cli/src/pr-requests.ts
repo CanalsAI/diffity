@@ -83,6 +83,7 @@ interface Answer {
   thread: string;
   version: string | null;
   confirmed: number;
+  pendingBranch: string | null;
   summary: string | null;
   suggestion: string | null;
   instructions: string;
@@ -101,7 +102,7 @@ const visible = `pr = @pr AND (summary IS NOT NULL OR created >= unixepoch('now'
 const outdated = `thread = request AND json_extract(context, '$.selection.revision') != @revision`;
 
 export function getAnswers(pr: string, head: string, historyOnly = false, scope: AnswerScope = {}) {
-  const { revision, earlier, thread, branch = historyOnly ? '' : getCurrentBranch() } = scope;
+  const { revision, earlier, thread, branch = getCurrentBranch() } = scope;
   const filter = thread ? 'thread = @thread' : earlier ? outdated :
     `thread != request OR json_extract(context, '$.selection.revision') = @revision
       OR (json_extract(context, '$.selection.revision') IS NULL AND head = @head)
@@ -110,6 +111,7 @@ export function getAnswers(pr: string, head: string, historyOnly = false, scope:
   // current branch can supply a publishable suggestion or claim one for posting.
   const rows = getDb().prepare(`SELECT request, thread, summary,
     CASE WHEN NOT @history AND branch = @branch THEN suggestion END AS suggestion,
+    CASE WHEN summary IS NULL AND branch != @branch THEN branch END AS pendingBranch,
     CASE WHEN item = 1 THEN instructions ELSE (
       SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1
     ) END AS instructions, created,
@@ -123,15 +125,16 @@ export function getAnswers(pr: string, head: string, historyOnly = false, scope:
   for (const { anchor, ...row } of rows) {
     if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
     const latest = answers.get(row.thread);
-    // A late answer to an earlier attempt still applies to the same conversation.
-    if (!latest || (row.version === latest.version && !latest.summary && row.summary)) answers.set(row.thread, row);
+    // For the same conversation, prefer a late reply, then a request the
+    // agent can answer on this checkout, then one from another branch.
+    if (latest && (latest.version !== row.version || latest.summary)) continue;
+    if (!latest || row.summary || (latest.pendingBranch && !row.pendingBranch)) answers.set(row.thread, row);
   }
   return [...answers.values()];
 }
 
 export function reviewAnswers(pr: string, head: string, historyOnly: boolean, revision: string, earlier: boolean) {
-  const branch = historyOnly ? '' : getCurrentBranch();
-  const answers = getAnswers(pr, head, historyOnly, { revision, earlier, branch });
+  const answers = getAnswers(pr, head, historyOnly, { revision, earlier });
   const { count } = earlier ? { count: 0 } : getDb().prepare(`SELECT count(*) AS count FROM pr_requests
     WHERE ${visible} AND ${outdated} AND json_extract(context, '$.selection.replyTo') IS NULL`)
     .get({ pr, revision }) as { count: number };
@@ -140,15 +143,16 @@ export function reviewAnswers(pr: string, head: string, historyOnly: boolean, re
 
 // Read only the requested items and retries of those same threads. A late answer
 // to a previous attempt also ends the wait for this version of a conversation.
-export function pendingAnswers(pr: string, ids: string[]) {
+export function pendingAnswers(pr: string, ids: string[], branch = getCurrentBranch()) {
   // Start with the IDs so SQLite uses the request key instead of scanning every row for the PR.
   return getDb().prepare(`SELECT thread, json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
-    WHERE ${visible} AND summary IS NULL
+    WHERE ${visible} AND branch = @branch AND summary IS NULL
       AND (thread = request OR NOT EXISTS (
         SELECT 1 FROM pr_requests WHERE ${visible} AND thread = pending.thread AND
-          (rowid > pending.rowid OR (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
-      ))`).all({ pr, ids: JSON.stringify(ids) });
+          ((rowid > pending.rowid AND (branch = @branch OR summary IS NOT NULL)) OR
+            (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
+      ))`).all({ pr, branch, ids: JSON.stringify(ids) });
 }
 
 export function cancelRequest(pr: string, request: string) {
