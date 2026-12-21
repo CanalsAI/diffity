@@ -120,15 +120,18 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   const mode = savedMode ?? initialMode;
   const target = followUpTo ? 'follow-up:' + followUpTo : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
-  const [receipt, setReceipt] = useState<{ key: string; note: Receipt } | null>(() => {
+  const [receipt, setReceipt] = useState<{ key: string; note: Receipt; replaces?: string } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
   });
   const client = useQueryClient();
   const [publicStatus, setPublicStatus] = useState('');
   const answers = useContext(AgentAnswers);
-  const previous = answers?.get(thread?.url ?? '');
-  const answer = previous?.version === version ? previous : undefined;
   const local = receipt?.key === receiptKey ? receipt.note : undefined;
+  const cached = answers?.get(thread?.url ?? '');
+  // Never pair a fresh receipt with the answer it replaced during a refetch.
+  const previous = local && cached?.request === receipt?.replaces && !(cached?.summary && cached.version === version)
+    ? undefined : cached;
+  const answer = previous?.version === version ? previous : undefined;
   const sent = previous && previous.request !== local?.id ? savedReceipt(previous) : local;
   const canSend = access === 'drafts' ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
@@ -186,7 +189,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
           delivery = { id: error.request, status: 'unconfirmed' };
         }
         const note = { ...delivery, author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString() };
-        const receipt = { key: receiptKey, note };
+        const receipt = { key: receiptKey, note, replaces: cached?.request };
         if (thread) { try { sessionStorage.setItem(receiptKey, JSON.stringify(receipt)); } catch {} }
         setReceipt(receipt);
         onSent?.(note);

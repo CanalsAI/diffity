@@ -499,7 +499,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           if (agentHead !== null && !write) {
             const history = url.searchParams.get('reviewHistory') === '1';
             const revision = url.searchParams.get('revision');
-            if (pending) sendJson(res, pendingAnswers(pr, history, pending.split(',')));
+            if (pending) sendJson(res, pendingAnswers(pr, pending.split(',')));
             else if (revision) sendJson(res, reviewAnswers(pr, agentHead, history, revision, url.searchParams.get('earlier') === '1'));
             else sendJson(res, getAnswers(pr, agentHead, history));
             return;

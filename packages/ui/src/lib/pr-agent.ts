@@ -105,7 +105,9 @@ export async function addressReview(review: PublishedReview, target: PublishedTh
   const context = Array.isArray(target)
     ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
     : { selection: target };
-  const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
+  const { id } = await privateAction<{ id: string }>(review, {
+    ...context, instructions: Array.isArray(target) && !instructions.trim() ? defaultRequest : instructions,
+  });
   const status = await sendAgent(review, '', id, access).catch(async error => {
     if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
     throw error;

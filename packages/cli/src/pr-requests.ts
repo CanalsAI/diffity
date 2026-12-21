@@ -97,8 +97,7 @@ interface AnswerScope {
   branch?: string;
 }
 
-const visible = `pr = @pr AND (@history OR branch = @branch)
-  AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day'))`;
+const visible = `pr = @pr AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day'))`;
 const outdated = `thread = request AND json_extract(context, '$.selection.revision') != @revision`;
 
 export function getAnswers(pr: string, head: string, historyOnly = false, scope: AnswerScope = {}) {
@@ -107,11 +106,18 @@ export function getAnswers(pr: string, head: string, historyOnly = false, scope:
     `thread != request OR json_extract(context, '$.selection.revision') = @revision
       OR (json_extract(context, '$.selection.revision') IS NULL AND head = @head)
       OR (@revision IS NULL AND json_extract(context, '$.selection.revision') IS NOT NULL)`;
-  const rows = getDb().prepare(`SELECT request, thread, summary, CASE WHEN NOT @history THEN suggestion END AS suggestion, instructions, created,
+  // The same PR may be checked out under a different local name. Only the
+  // current branch can supply a publishable suggestion or claim one for posting.
+  const rows = getDb().prepare(`SELECT request, thread, summary,
+    CASE WHEN NOT @history AND branch = @branch THEN suggestion END AS suggestion,
+    CASE WHEN item = 1 THEN instructions ELSE (
+      SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1
+    ) END AS instructions, created,
     json_extract(context, '$.version') AS version,
     json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
-    FROM pr_requests WHERE ${visible} AND (${filter}) ORDER BY rowid DESC`)
+    FROM pr_requests AS r WHERE ${visible} AND (@history OR @revision IS NOT NULL OR branch = @branch)
+      AND (${filter}) ORDER BY rowid DESC`)
     .all({ pr, head, branch, history: Number(historyOnly), revision: revision ?? null, thread }) as (Answer & { anchor: string | null })[];
   const answers = new Map<string, Answer>();
   for (const { anchor, ...row } of rows) {
@@ -128,13 +134,13 @@ export function reviewAnswers(pr: string, head: string, historyOnly: boolean, re
   const answers = getAnswers(pr, head, historyOnly, { revision, earlier, branch });
   const { count } = earlier ? { count: 0 } : getDb().prepare(`SELECT count(*) AS count FROM pr_requests
     WHERE ${visible} AND ${outdated} AND json_extract(context, '$.selection.replyTo') IS NULL`)
-    .get({ pr, history: Number(historyOnly), branch, revision }) as { count: number };
+    .get({ pr, revision }) as { count: number };
   return { answers, earlierCount: count };
 }
 
 // Read only the requested items and retries of those same threads. A late answer
 // to a previous attempt also ends the wait for this version of a conversation.
-export function pendingAnswers(pr: string, historyOnly: boolean, ids: string[]) {
+export function pendingAnswers(pr: string, ids: string[]) {
   // Start with the IDs so SQLite uses the request key instead of scanning every row for the PR.
   return getDb().prepare(`SELECT thread, json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
@@ -142,7 +148,7 @@ export function pendingAnswers(pr: string, historyOnly: boolean, ids: string[]) 
       AND (thread = request OR NOT EXISTS (
         SELECT 1 FROM pr_requests WHERE ${visible} AND thread = pending.thread AND
           (rowid > pending.rowid OR (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
-      ))`).all({ pr, history: Number(historyOnly), branch: historyOnly ? '' : getCurrentBranch(), ids: JSON.stringify(ids) });
+      ))`).all({ pr, ids: JSON.stringify(ids) });
 }
 
 export function cancelRequest(pr: string, request: string) {
