@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Command } from 'commander';
+import { registerAgentCommands } from '../src/agent.js';
+import { closeDb } from '../src/db.js';
+import { findOrCreateSession } from '../src/session.js';
+import { addReply, createThread, editComment, getThread, updateThreadStatus } from '../src/threads.js';
+
+test('local Resolve previews pending conversations and replies only to unchanged questions', t => {
+  const cwd = process.cwd();
+  const home = process.env.DIFFITY_HOME;
+  const dir = mkdtempSync(join(tmpdir(), 'diffity-local-'));
+  t.after(() => {
+    closeDb();
+    process.chdir(cwd);
+    if (home === undefined) delete process.env.DIFFITY_HOME;
+    else process.env.DIFFITY_HOME = home;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.chdir(dir);
+  process.env.DIFFITY_HOME = dir;
+  execFileSync('git', ['init', '--quiet']);
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-q', '--allow-empty', '-m', 'initial']);
+  const { id } = findOrCreateSession('work');
+  const user = { type: 'user', name: 'You' } as const;
+  const question = createThread(id, 'a.ts', 'old', 2, 2, 'Limit?', user, 'const limit = 50;');
+  const other = createThread(id, '__general__', 'new', 0, 0, 'What changed?', user);
+  const log = t.mock.method(console, 'log', () => {});
+  function run(...args: string[]) {
+    const program = new Command();
+    registerAgentCommands(program);
+    program.parse(['agent', ...args], { from: 'user' });
+    return log.mock.calls.at(-1)!.arguments[0];
+  }
+  const preview = () => JSON.parse(run('prepare-resolve'));
+  const reply = (version: string) => run('reply', question.id, '--if-unchanged', version, '--body', '50');
+  const first = preview();
+  assert.equal(first.length, 2);
+  const selected = first.find((row: { id: string }) => row.id === question.id);
+  assert.equal(selected.snippet, question.anchorContent);
+  assert.equal(selected.side, 'old');
+  editComment(question.comments[0].id, 'What is the limit?');
+  assert.throws(() => reply(selected.version), /Thread changed/);
+  updateThreadStatus(other.id, 'resolved');
+  const [current] = preview();
+  reply(current.version);
+  assert.throws(() => reply(current.version), /Thread changed/);
+  assert.equal(getThread(question.id)?.status, 'open');
+  assert.deepEqual(preview(), []);
+  addReply(question.id, 'Why?', user);
+  const [followUp] = preview();
+  assert.deepEqual(followUp.comments.map((c: { body: string }) => c.body), ['What is the limit?', '50', 'Why?']);
+  updateThreadStatus(question.id, 'resolved');
+  assert.throws(() => reply(followUp.version), /Thread changed/);
+  assert.equal(getThread(question.id)?.comments.length, 3);
+});

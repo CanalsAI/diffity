@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { getDb } from './db.js';
 import { unescapeMarkdown } from './unescape.js';
 
@@ -28,6 +28,11 @@ export interface Thread {
   createdAt: string;
   updatedAt: string;
   comments: ThreadComment[];
+}
+
+// Editing a comment changes its body without changing the thread timestamp.
+export function threadVersion(thread: Thread): string {
+  return createHash('sha256').update(JSON.stringify(thread)).digest('hex').slice(0, 16);
 }
 
 interface ThreadRow {

@@ -4,9 +4,11 @@ import { join, isAbsolute } from 'node:path';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { isGitRepo, getDiffFiles, resolveRef, getRepoRoot } from '@diffity/git';
+import { getDb } from './db.js';
 import { getCurrentSession } from './session.js';
 import {
   createThread,
+  threadVersion,
   getThreadsForSession,
   getThread,
   addReply,
@@ -108,6 +110,20 @@ Examples:
     .requiredOption('--summary <text>', 'Private response')
     .option('--suggestion <text>', 'Editable reply draft')
     .action((request, item, opts) => answerRequest(request, item, opts.summary, opts.suggestion));
+
+  agent.command('prepare-resolve')
+    .description('Preview local threads awaiting a reply from the workspace agent')
+    .action(() => {
+      const session = requireSession();
+      const threads = getThreadsForSession(session.id, 'open')
+        .filter(t => t.comments.at(-1)?.author.type === 'user')
+        .map(thread => ({
+          id: thread.id, version: threadVersion(thread), file: thread.filePath, side: thread.side,
+          start: thread.startLine, end: thread.endLine, snippet: thread.anchorContent,
+          comments: thread.comments.map(({ author, body }) => ({ author: author.type, body })),
+        }));
+      console.log(JSON.stringify(threads));
+    });
 
   agent
     .command('list')
@@ -211,10 +227,17 @@ Examples:
     .description('Reply to a comment thread')
     .argument('<thread-id>', 'Thread ID (or 8-char prefix)')
     .requiredOption('--body <text>', 'Reply body')
+    .option('--if-unchanged <version>', 'Only answer the thread previewed by prepare-resolve')
     .action((id: string, opts) => {
       const session = requireSession();
-      const thread = resolveThreadId(id, session.id);
-      addReply(thread.id, opts.body, { name: 'Agent', type: 'agent' });
+      const thread = getDb().transaction(() => {
+        const current = resolveThreadId(id, session.id);
+        if (opts.ifUnchanged !== undefined && (current.status !== 'open' || threadVersion(current) !== opts.ifUnchanged)) {
+          throw new Error('Thread changed since Resolve. Read the current comments before replying.');
+        }
+        addReply(current.id, opts.body, { name: 'Agent', type: 'agent' });
+        return current;
+      }).immediate();
       console.log(pc.green(`Replied to thread ${thread.id.slice(0, 8)}`));
     });
 
