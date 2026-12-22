@@ -1,5 +1,5 @@
 import type { DiffFile, DiffHunk, DiffLine } from '@diffity/parser';
-import type { CommentSide, CommentThread } from '../components/comments/types';
+import type { CommentSide, CommentThread, LineSelection } from '../components/comments/types';
 import { applyHunks } from './file-syntax';
 
 export function indexLines(hunks: DiffHunk[], expanded: DiffLine[]) {
@@ -24,6 +24,32 @@ export function readRange(lines: Map<number, string>, start: number, end: number
   return result.join('\n');
 }
 
+export function needsBaseForRange(visible: ReturnType<typeof indexLines>, range: LineSelection & { anchorContent?: string }) {
+  const { side, startLine, endLine, anchorContent } = range;
+  const lines = visible[side];
+  if (anchorContent != null) return readRange(lines, startLine, endLine) !== anchorContent;
+  return lines.has(startLine) && lines.has(endLine) && readRange(lines, startLine, endLine) === null;
+}
+
+export function matchingPatchLines(file: DiffFile | undefined, thread: CommentThread): DiffLine[] | null {
+  const { side, startLine, endLine, anchorContent } = thread;
+  if (!file) return null;
+
+  const lines: DiffLine[] = [];
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      const lineNum = side === 'old' ? line.oldLineNumber : line.newLineNumber;
+      if (lineNum !== null && lineNum >= startLine && lineNum <= endLine) {
+        lines.push(line);
+      }
+    }
+  }
+
+  if (lines.length !== endLine - startLine + 1) return null;
+  if (anchorContent != null && lines.map(line => line.content).join('\n') !== anchorContent) return null;
+  return lines;
+}
+
 function uniqueMatch(lines: string[], snippet: string[]) {
   let match: number | undefined;
   for (let i = 0; i <= lines.length - snippet.length; i++) {
@@ -35,7 +61,7 @@ function uniqueMatch(lines: string[], snippet: string[]) {
 }
 
 export function placeThreads(file: DiffFile, threads: CommentThread[], visible: ReturnType<typeof indexLines>, base?: string[]) {
-  const anchored: (CommentThread & { relocated?: boolean })[] = [];
+  const anchored: (CommentThread & { localOnly?: boolean })[] = [];
   const orphaned: CommentThread[] = [];
   const old = file.status === 'added' ? [] : base;
   let updated: string[] | null | undefined;
@@ -56,7 +82,8 @@ export function placeThreads(file: DiffFile, threads: CommentThread[], visible: 
     const { side, startLine, endLine, anchorContent } = thread;
     const current = codeAt(side, startLine, endLine);
     if (current !== null && (anchorContent == null || current === anchorContent)) {
-      anchored.push(thread);
+      // Expanded context can be displayed inline even when it is outside the patch.
+      anchored.push(matchingPatchLines(file, thread) ? thread : { ...thread, localOnly: true });
       continue;
     }
 
@@ -67,7 +94,7 @@ export function placeThreads(file: DiffFile, threads: CommentThread[], visible: 
       const start = source && snippet.length === endLine - startLine + 1 ? uniqueMatch(source, snippet) : undefined;
       if (start && codeAt(side, start, start + snippet.length - 1) === anchorContent) {
         // A local match does not verify the line number on GitHub.
-        anchored.push({ ...thread, startLine: start, endLine: start + snippet.length - 1, relocated: true });
+        anchored.push({ ...thread, startLine: start, endLine: start + snippet.length - 1, localOnly: true });
         continue;
       }
     }

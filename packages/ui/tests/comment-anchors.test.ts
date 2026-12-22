@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { parseDiff } from '@diffity/parser';
 import type { CommentThread } from '../src/components/comments/types';
-import { indexLines, placeThreads, readRange } from '../src/lib/comment-anchors';
+import { indexLines, matchingPatchLines, needsBaseForRange, placeThreads, readRange } from '../src/lib/comment-anchors';
 
 const [file] = parseDiff(`diff --git a/a.ts b/a.ts
 --- a/a.ts
@@ -22,12 +22,14 @@ it('marks an exact match as relocated without changing the saved coordinates', (
   const { anchored, orphaned } = placeThreads(file, [thread], visible, old);
 
   expect(orphaned).toEqual([]);
-  expect(anchored).toEqual([{ ...thread, relocated: true, startLine: 3, endLine: 4 }]);
+  expect(anchored).toEqual([{ ...thread, localOnly: true, startLine: 3, endLine: 4 }]);
   expect(thread.startLine).toBe(2);
 });
 
 it('keeps a matching range on the original side without loading the full file', () => {
   const original = { ...thread, side: 'old' as const };
+  expect(needsBaseForRange(visible, original)).toBe(false);
+  expect(matchingPatchLines(file, original)).toHaveLength(2);
   expect(placeThreads(file, [original], visible).anchored).toEqual([original]);
 });
 
@@ -49,6 +51,26 @@ it('does not lose a thread whose last line is outside the visible diff', () => {
 it('includes expanded context in the range in line number order', () => {
   const expanded = indexLines(file.hunks, [{ type: 'context', oldLineNumber: 4, newLineNumber: 5, content: 'last' }]);
   expect(readRange(expanded.new, 4, 5)).toBe('second\nlast');
+});
+
+it('keeps comments on expanded context inline and local', () => {
+  const expanded = indexLines(file.hunks, [{ type: 'context', oldLineNumber: 4, newLineNumber: 5, content: 'last' }]);
+  const range = { ...thread, startLine: 4, endLine: 5, anchorContent: 'second\nlast' };
+
+  expect(matchingPatchLines(file, range)).toBeNull();
+  expect(placeThreads(file, [range], expanded).anchored).toEqual([{ ...range, localOnly: true }]);
+});
+
+it('reconstructs legacy comments across collapsed gaps without offering to post them', () => {
+  const [changed] = parseDiff('diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n first\n@@ -3 +3 @@\n last').files;
+  const lines = indexLines(changed.hunks, []);
+  const legacy = { ...thread, startLine: 1, endLine: 3, anchorContent: undefined };
+
+  expect(needsBaseForRange(lines, legacy)).toBe(true);
+  expect(needsBaseForRange(lines, { ...legacy, endLine: 1 })).toBe(false);
+  expect(matchingPatchLines(changed, legacy)).toBeNull();
+  expect(placeThreads(changed, [legacy], lines, ['first', 'middle', 'last']).anchored)
+    .toEqual([{ ...legacy, localOnly: true }]);
 });
 
 it('leaves a moved thread outdated if the cached base no longer matches the patch', () => {
