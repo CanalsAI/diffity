@@ -1,7 +1,8 @@
-import { createContext, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { AgentInstructionsDialog, useAgentInstructions } from './agent-actions';
+import { bulkTargetKey } from '../../lib/pr-agent';
+import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PublishedReview } from '@diffity/github';
-import { useCommentDraftState } from './comment-drafts';
 import { reviewHost } from '../../hooks/use-review-host';
 import { apiFetch } from '../../lib/api';
 import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled } from '../../lib/pr-agent';
@@ -48,8 +49,10 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   }, [hidden, isFetching, results, onAnswered]);
   const answers = useMemo(() => new Map(results?.map(a => [a.thread, a])), [results]);
   const threads = useMemo(() => results && !stale ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results, stale]);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [instructions, setInstructions] = useCommentDraftState('bulk:draft', '');
+  const target = useMemo(() => bulkTargetKey(review.revision, threads), [review.revision, threads]);
+  const [requested, setRequested] = useState<string>();
+  const draft = useAgentInstructions();
+  const { dialog, text, open, close } = draft;
   const threadSends = useMemo<MutationFilters>(() => ({
     predicate: mutation => mutation.meta?.threadPr === review.url && mutation.state.variables === 'agent',
   }), [review.url]);
@@ -58,23 +61,15 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
     mutationKey: ['address-all', url],
     mutationFn: (text: string) => addressReview(review, threads, text.trim()),
     onSettled: () => client.invalidateQueries({ queryKey: [url] }),
-    onSuccess: () => { dialog.current?.close(); setInstructions(''); },
-    onError: () => { if (!dialog.current?.open) dialog.current?.showModal(); },
+    onSuccess: close,
+    onError: open,
   });
   useEffect(() => {
     if (error instanceof UnconfirmedDelivery && results?.some(a => a.request === error.request && a.summary)) {
-      if (instructions === variables) {
-        dialog.current?.close();
-        setInstructions('');
-      }
+      if (text === variables) close();
       reset();
     }
-  }, [error, results, reset, instructions, variables]);
-  function cancelInstructions() {
-    dialog.current?.close();
-    setInstructions('');
-    reset();
-  }
+  }, [error, results, reset, text, variables, close]);
   const sendAll = useCallback((text: string) => {
     if (client.isMutating(threadSends) || client.isMutating({ mutationKey: ['address-all', url] })) return;
     mutate(text);
@@ -93,30 +88,23 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
       if (event.source !== window.parent || event.origin !== host!.origin || message?.source !== 'diffity-host' ||
           message.kind !== 'address-all' || message.pr !== pr || message.head !== head || !threads.length || status) return;
       if (dialog.current?.open) return;
-      if (message.custom) dialog.current?.showModal();
+      setRequested(target);
+      if (message.custom) open();
       else sendAll('');
     }
     window.addEventListener('message', receive);
     window.parent.postMessage({ source: 'diffity', kind: 'review-bulk', pr, head, count: threads.length, status }, host.origin);
     return () => window.removeEventListener('message', receive);
-  }, [enabled, hidden, review, threads, status, sendAll]);
+  }, [enabled, hidden, review, threads, status, sendAll, open, dialog, target]);
+
+  const blocked = stale === 'refreshing' ? 'Refreshing the PR…'
+    : stale ? 'Copy your instructions and refresh the PR before sending.'
+    : requested !== target ? 'The open threads changed. Copy your instructions and reopen Address all with agent.'
+    : undefined;
 
   return <AgentAnswers.Provider value={enabled && loadingAnswers ? undefined : answers}>
     <ReviewStale value={stale}>{children}</ReviewStale>
-    <dialog ref={dialog} onCancel={e => { e.preventDefault(); if (!isPending) cancelInstructions(); }}
-      className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
-      <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (threads.length) sendAll(instructions); }}>
-        <label className="block text-sm">Private instructions for {threads.length} open {threads.length === 1 ? 'thread' : 'threads'}
-          <textarea autoFocus disabled={isPending} rows={4} className="mt-2 block w-full rounded border border-border bg-bg-secondary p-2"
-            value={instructions} onChange={e => setInstructions(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
-        </label>
-        {error && <p role="alert" className="text-sm text-deleted">{error.message}</p>}
-        <div className="flex gap-2 text-sm">
-          <button disabled={isPending || !threads.length} className="rounded bg-accent px-3 py-1 text-white">Send to agent</button>
-          <button type="button" disabled={isPending} onClick={cancelInstructions}>Cancel</button>
-        </div>
-      </form>
-    </dialog>
+    <AgentInstructionsDialog draft={draft} count={threads.length} blocked={blocked} pending={isPending} error={error}
+      onSend={sendAll} onCancel={() => { close(); reset(); }} />
   </AgentAnswers.Provider>;
 }

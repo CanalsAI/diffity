@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   createThread,
+  getThread,
+  threadVersion,
   getThreadsForSession,
   addReply,
   updateThreadStatus,
@@ -29,7 +31,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
     }
     const status = url.searchParams.get('status') as ThreadStatus | null;
     const threads = getThreadsForSession(sid, status || undefined);
-    sendJson(res, threads);
+    sendJson(res, threads.map(t => ({ ...t, version: threadVersion(t) })));
     return true;
   }
 
@@ -58,7 +60,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
         commentBody as string, author as ThreadAuthor,
         anchorContent as string | undefined,
       );
-      sendJson(res, thread);
+      sendJson(res, { ...thread, version: threadVersion(thread) });
     });
     return true;
   }
@@ -72,7 +74,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
         return;
       }
       const comment = addReply(threadReplyMatch[1], commentBody as string, author as ThreadAuthor);
-      sendJson(res, comment);
+      sendJson(res, { ...comment, threadVersion: threadVersion(getThread(threadReplyMatch[1])!) });
     });
     return true;
   }

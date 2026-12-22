@@ -26,6 +26,7 @@ export function CommentFormRow(props: CommentFormRowProps) {
         key={draftKey}
         draftKey={draftKey}
         focusRequest={focusRequest}
+        agentTarget={{ filePath, side, startLine, endLine, anchorContent: props.originalCode }}
         onSubmit={(body) => onSubmit(filePath, side, startLine, endLine, body, currentAuthor)}
         onCancel={onCancel}
         lineLabel={commentLineLabel(startLine, endLine)}

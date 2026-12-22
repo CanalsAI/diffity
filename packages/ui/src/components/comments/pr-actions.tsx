@@ -2,22 +2,21 @@ import { createContext, useContext, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
-import { Spinner } from '../icons/spinner';
-import { ChevronDownIcon } from '../icons/chevron-down-icon';
 import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
 import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
+import { primaryActionClass, AgentProgress, AddressWithAgent, OpenAgent, waitingForReply } from './agent-actions';
 import { CommentBubble, CommentCard } from './comment-bubble';
 import { DEFAULT_AUTHOR, type Comment } from './types';
 import { useCommentDraftState } from './comment-drafts';
 
 export const ReviewContext = createContext<PublishedReview | null>(null);
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
-const primary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
 type Mode = 'agent' | 'github' | 'unconfirmed' | null;
 type Action = 'agent' | 'github' | 'resolve' | 'unresolve' | 'dismiss';
+
 export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
 
 export function postGitHubAction(review: PublishedReview, action: PublishedAction, draft?: Pick<Answer, 'request' | 'thread'>) {
@@ -25,12 +24,6 @@ export function postGitHubAction(review: PublishedReview, action: PublishedActio
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
     body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
   });
-}
-
-function OpenAgent() {
-  const host = reviewHost();
-  return host && <button className="text-xs text-accent hover:underline" onClick={() =>
-    window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>;
 }
 
 function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier?: boolean; onReply?: () => void }) {
@@ -50,12 +43,6 @@ function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier
     {onReply && <button className="mt-2 rounded-md border border-accent/30 bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10" onClick={onReply}>Reply to agent</button>}
   </CommentCard>;
 }
-
-function AgentProgress({ children }: { children: string }) {
-  return <span className="inline-flex items-center gap-1.5"><Spinner className="size-3 motion-reduce:animate-none" />{children}</span>;
-}
-
-const waitingForReply = 'Waiting for the agent’s reply here…';
 
 function PrivateReceipt({ note, answer, onReply }: { note: Receipt; answer?: Answer; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
@@ -307,21 +294,14 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     </label>}
     <div className="flex flex-wrap gap-2">
       {current ? <>
-        <button className={primary} disabled={needsRefresh || (!text.trim() && !(current === 'agent' && thread))}
+        <button className={primaryActionClass} disabled={needsRefresh || (!text.trim() && !(current === 'agent' && thread))}
           onClick={() => submit(current)}>{current === 'agent' ? 'Send to agent' : reply}</button>
         {suggested ? <button className={secondary} onClick={() => submit('dismiss')}>Dismiss</button>
           : <button className={secondary} onClick={cancel}>Cancel</button>}
       </> : <>
-        {thread && agent && canAddress(thread) && canSend && <div className="flex">
-          <button disabled={!!stale || sendingAll} className={primary + ' rounded-r-none'} onClick={() => submit('agent')}>Address with agent</button>
-          <button className={primary + ' group/instructions relative rounded-l-none border-l border-white/40'}
-            aria-label="Add instructions" disabled={sendingAll} onClick={() => setMode('agent')}>
-            <ChevronDownIcon />
-            <span aria-hidden="true" className="pointer-events-none invisible absolute top-full left-1/2 z-30 mt-1 w-max -translate-x-1/2 rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text shadow-md group-hover/instructions:visible group-focus-visible/instructions:visible">
-              Add instructions
-            </span>
-          </button>
-        </div>}
+        {thread && agent && canAddress(thread) && canSend && <AddressWithAgent
+          disabled={!!stale} sending={sendingAll} onSend={() => submit('agent')} onInstructions={() => setMode('agent')}
+        />}
         {canReply(thread) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
         {thread?.id && thread.viewerCanUnresolve && thread.isResolved && <button className={secondary} onClick={() => submit('unresolve')}>Unresolve on GitHub</button>}

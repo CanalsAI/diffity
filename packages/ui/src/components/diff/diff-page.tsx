@@ -1,3 +1,4 @@
+import { LocalAgentReview } from '../comments/local-agent';
 import { LocalPullRequest } from '../comments/post-local-comment';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useLoaderData, useSearchParams } from 'react-router';
@@ -346,6 +347,7 @@ export function DiffPage() {
   }
 
   return (
+    <LocalAgentReview session={reviewsEnabled ? sessionId : null} threads={threads} hidden={hidden}>
     <LocalPullRequest.Provider value={publishedPr === githubDetails?.prUrl ? githubDetails : null}><div className="flex flex-col h-screen bg-bg text-text font-sans">
       <Toolbar
         viewMode={viewMode}
@@ -422,5 +424,6 @@ export function DiffPage() {
       </div>
       {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
     </div></LocalPullRequest.Provider>
+    </LocalAgentReview>
   );
 }

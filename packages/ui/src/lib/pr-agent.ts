@@ -27,10 +27,15 @@ export class UnconfirmedDelivery extends Error {
 }
 
 export function sendAgent(review: PublishedReview, message: string, request?: string): Promise<'sent' | 'queued'> {
+  return sendWorkspaceAgent('pr', { pr: review.url, head: review.head, message, request }, request);
+}
+
+export function sendWorkspaceAgent(kind: 'local' | 'pr', data: object, request?: string): Promise<'sent' | 'queued'> {
   const host = reviewHost();
-  if (!host || new URLSearchParams(location.search).get('workspaceAgent') !== '1') throw new Error('Open the PR from your workspace to send to its agent.');
+  const flag = kind === 'local' ? 'localAgent' : 'workspaceAgent';
+  if (!host || new URLSearchParams(location.search).get(flag) !== '1') throw new Error('Open Diffity from your workspace to send to its agent.');
   const requestId = crypto.randomUUID();
-  const payload = { source: 'diffity', kind: 'pr-agent-request', requestId, pr: review.url, head: review.head, message, request };
+  const payload = { ...data, source: 'diffity', kind: `${kind}-agent-request`, requestId };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 110_000) throw new Error('This conversation is too large. Select the relevant lines and send those instead.');
   return new Promise((resolve, reject) => {
     function finish() {
@@ -39,7 +44,7 @@ export function sendAgent(review: PublishedReview, message: string, request?: st
     }
     function receive(event: MessageEvent) {
       if (event.origin !== host!.origin || event.source !== window.parent || event.data?.source !== 'diffity-host' ||
-          event.data.kind !== 'pr-agent-result' || event.data.requestId !== requestId) return;
+          event.data.kind !== `${kind}-agent-result` || event.data.requestId !== requestId) return;
       finish();
       const { status, error } = event.data;
       if (status === 'sent' || status === 'queued') resolve(status);
@@ -66,6 +71,12 @@ export function canAddress(thread: PublishedThread) {
 export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<string, { version: string | null; confirmed: number }>) {
   return threads.filter(t => t.id && !t.isOutdated && canAddress(t) &&
     (!answers?.get(t.url)?.confirmed || answers.get(t.url)?.version !== conversationVersion(t)));
+}
+
+export function bulkTargetKey(revision: string, threads: PublishedThread[]) {
+  const targets = threads.map(t => ({ id: t.id ?? t.url, version: conversationVersion(t) }));
+  targets.sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify([revision, targets]);
 }
 
 type AgentResult = { request: string; thread: string; summary: string | null };

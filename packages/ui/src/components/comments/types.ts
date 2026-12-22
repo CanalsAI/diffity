@@ -25,6 +25,7 @@ export interface CommentThread {
   endLine: number;
   comments: Comment[];
   status: ThreadStatus;
+  version?: string;
   anchorContent?: string;
   updatedAt?: string;
   sessionId?: string;

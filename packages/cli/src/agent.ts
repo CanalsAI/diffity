@@ -64,6 +64,19 @@ function resolveThreadId(shortId: string, sessionId: string): Thread {
   return thread;
 }
 
+function updateReviewedThread(id: string, opts: { session?: string; ifUnchanged?: string }, update: (thread: Thread) => void) {
+  const sessionId = opts.session ?? requireSession().id;
+  if (opts.session !== undefined && !opts.ifUnchanged) throw new Error('Scoped replies require --if-unchanged.');
+  return getDb().transaction(() => {
+    const thread = resolveThreadId(id, sessionId);
+    if (opts.ifUnchanged !== undefined && (thread.status !== 'open' || threadVersion(thread) !== opts.ifUnchanged)) {
+      throw new Error('Thread changed since Resolve. Read the current comments before replying.');
+    }
+    update(thread);
+    return thread;
+  }).immediate();
+}
+
 function formatThreadLine(thread: Thread): string {
   const shortId = thread.id.slice(0, 8);
   const isGeneral = thread.filePath === '__general__';
@@ -113,15 +126,24 @@ Examples:
 
   agent.command('prepare-resolve')
     .description('Preview local threads awaiting a reply from the workspace agent')
-    .action(() => {
-      const session = requireSession();
-      const threads = getThreadsForSession(session.id, 'open')
+    .option('--session <id>', 'Use the review where the request was sent')
+    .option('--threads <targets>', 'Comma-separated thread ID@version pairs from the local review')
+    .action(opts => {
+      if ((opts.session === undefined) !== (opts.threads === undefined)) {
+        throw new Error('Use --session and --threads together.');
+      }
+      const selected = opts.threads === undefined ? null : new Set<string>(opts.threads.split(','));
+      const threads = getThreadsForSession(opts.session ?? requireSession().id, 'open')
         .filter(t => t.comments.at(-1)?.author.type === 'user')
         .map(thread => ({
           id: thread.id, version: threadVersion(thread), file: thread.filePath, side: thread.side,
           start: thread.startLine, end: thread.endLine, snippet: thread.anchorContent,
           comments: thread.comments.map(({ author, body }) => ({ author: author.type, body })),
-        }));
+        }))
+        .filter(t => !selected || selected.has(`${t.id}@${t.version}`));
+      if (selected && threads.length !== selected.size) {
+        throw new Error('Review changed. Check the selected threads before sending again.');
+      }
       console.log(JSON.stringify(threads));
     });
 
@@ -201,11 +223,13 @@ Examples:
     .description('Resolve a thread (marks as fixed)')
     .argument('<thread-id>', 'Thread ID (or 8-char prefix)')
     .option('--summary <text>', 'What was done to resolve it')
+    .option('--session <id>', 'Use the review where the request was sent')
+    .option('--if-unchanged <version>', 'Only resolve the thread previewed by prepare-resolve')
     .action((id: string, opts) => {
-      const session = requireSession();
-      const thread = resolveThreadId(id, session.id);
-      const author = opts.summary ? { name: 'Agent', type: 'agent' as const } : undefined;
-      updateThreadStatus(thread.id, 'resolved', opts.summary, author);
+      const thread = updateReviewedThread(id, opts, current => {
+        const author = opts.summary ? { name: 'Agent', type: 'agent' as const } : undefined;
+        updateThreadStatus(current.id, 'resolved', opts.summary, author);
+      });
       console.log(pc.green(`Resolved thread ${thread.id.slice(0, 8)}`));
     });
 
@@ -228,16 +252,11 @@ Examples:
     .argument('<thread-id>', 'Thread ID (or 8-char prefix)')
     .requiredOption('--body <text>', 'Reply body')
     .option('--if-unchanged <version>', 'Only answer the thread previewed by prepare-resolve')
+    .option('--session <id>', 'Use the review where the request was sent')
     .action((id: string, opts) => {
-      const session = requireSession();
-      const thread = getDb().transaction(() => {
-        const current = resolveThreadId(id, session.id);
-        if (opts.ifUnchanged !== undefined && (current.status !== 'open' || threadVersion(current) !== opts.ifUnchanged)) {
-          throw new Error('Thread changed since Resolve. Read the current comments before replying.');
-        }
+      const thread = updateReviewedThread(id, opts, current => {
         addReply(current.id, opts.body, { name: 'Agent', type: 'agent' });
-        return current;
-      }).immediate();
+      });
       console.log(pc.green(`Replied to thread ${thread.id.slice(0, 8)}`));
     });
 

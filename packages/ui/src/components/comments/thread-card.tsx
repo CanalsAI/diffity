@@ -3,6 +3,7 @@ import { useCommentDraftState } from './comment-drafts';
 import type { CommentThread as CommentThreadType } from './types';
 import { isThreadResolved } from './types';
 import { CommentBubble } from './comment-bubble';
+import { LocalThreadAction } from './local-agent';
 import { CommentForm } from './comment-form';
 import { TrashIcon } from '../icons/trash-icon';
 import { cn } from '../../lib/cn';
@@ -84,10 +85,12 @@ export function ThreadCard(props: ThreadCardProps) {
           />
         ))}
       </div>
+      {!showReply && <LocalThreadAction thread={thread} />}
       {onReply && (
         showReply ? (
           <div className="px-3 pb-2">
             <CommentForm
+              agentTarget={thread}
               draftKey={`reply:${thread.id}`}
               autoFocus={!skipInitialFocus.current}
               onSubmit={(body) => {
