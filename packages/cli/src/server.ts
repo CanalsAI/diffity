@@ -54,7 +54,7 @@ import {
   type PrComment,
 } from '@diffity/github';
 import { findOrCreateSession } from './session.js';
-import { createThread, addReply, getThreadsForSession } from './threads.js';
+import { createThread, addReply, getThreadsForSession, threadVersion } from './threads.js';
 import {
   getViewedRecords,
   setViewedFile,
@@ -442,7 +442,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           let threads;
           if (sessionId && capabilities.reviews && url.searchParams.get('includeThreads') === 'true') {
             try {
-              threads = getThreadsForSession(sessionId);
+              threads = getThreadsForSession(sessionId).map(t => ({ ...t, version: threadVersion(t) }));
             } catch {
               // The regular threads query can retry without blocking repo info.
             }

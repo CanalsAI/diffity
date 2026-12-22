@@ -8,6 +8,7 @@ import { Command } from 'commander';
 import { registerAgentCommands } from '../src/agent.js';
 import { closeDb, getDb } from '../src/db.js';
 import { findOrCreateSession } from '../src/session.js';
+import { startServer } from '../src/server.js';
 import { addReply, createThread, editComment, getThread, threadVersion, updateThreadStatus } from '../src/threads.js';
 
 test('local Resolve previews pending conversations and replies only to unchanged questions', t => {
@@ -86,4 +87,34 @@ test('local Resolve previews pending conversations and replies only to unchanged
   resolve(reopened.version);
   assert.equal(getThread(question.id)?.status, 'resolved');
   assert.equal(getThread(other.id)?.comments.at(-1)?.body, 'Just the limit');
+});
+
+test('repo info includes thread versions when includeThreads is true', async t => {
+  const cwd = process.cwd();
+  const home = process.env.DIFFITY_HOME;
+  const dir = mkdtempSync(join(tmpdir(), 'diffity-info-threads-'));
+  let close: (() => void) | undefined;
+  t.after(() => {
+    close?.();
+    closeDb();
+    process.chdir(cwd);
+    if (home === undefined) delete process.env.DIFFITY_HOME;
+    else process.env.DIFFITY_HOME = home;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.chdir(dir);
+  process.env.DIFFITY_HOME = dir;
+  execFileSync('git', ['init', '--quiet']);
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-q', '--allow-empty', '-m', 'initial']);
+  const { id } = findOrCreateSession('work');
+  const thread = createThread(id, 'a.ts', 'new', 1, 1, 'Check this', { type: 'user', name: 'You' });
+  const server = await startServer({ port: 0, diffArgs: [], effectiveRef: 'work' });
+  close = server.close;
+
+  const infoRes = await fetch(`http://127.0.0.1:${server.port}/api/info?ref=work&includeThreads=true`);
+  assert.equal(infoRes.status, 200);
+  const info = await infoRes.json() as { threads?: Array<{ id: string; version?: string }> };
+  assert.equal(info.threads?.length, 1);
+  assert.equal(info.threads?.[0].id, thread.id);
+  assert.equal(info.threads?.[0].version, threadVersion(getThread(thread.id)!));
 });
