@@ -3,14 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { Command } from 'commander';
 import { registerAgentCommands } from '../src/agent.js';
 import { closeDb, getDb } from '../src/db.js';
 import { findOrCreateSession } from '../src/session.js';
 import { addReply, createThread, editComment, getThread, threadVersion, updateThreadStatus } from '../src/threads.js';
 
-test('local Resolve previews pending conversations and replies only to unchanged questions', t => {
+function setupSession(t: TestContext) {
   const cwd = process.cwd();
   const home = process.env.DIFFITY_HOME;
   const dir = mkdtempSync(join(tmpdir(), 'diffity-local-'));
@@ -25,7 +25,27 @@ test('local Resolve previews pending conversations and replies only to unchanged
   process.env.DIFFITY_HOME = dir;
   execFileSync('git', ['init', '--quiet']);
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-q', '--allow-empty', '-m', 'initial']);
-  const { id } = findOrCreateSession('work');
+  return findOrCreateSession('work').id;
+}
+
+test('the first review load includes the same thread versions as polling', async t => {
+  const id = setupSession(t);
+  const thread = createThread(id, 'a.ts', 'new', 1, 1, 'Why?', { type: 'user', name: 'You' });
+  const { startServer } = await import('../src/server.js');
+  const server = await startServer({ port: 0, diffArgs: [], effectiveRef: 'work' });
+  try {
+    const api = `http://127.0.0.1:${server.port}/api`;
+    const info = await (await fetch(`${api}/info?ref=work&includeThreads=true`)).json();
+    const polled = await (await fetch(`${api}/threads?session=${id}`)).json();
+    assert.deepEqual(info.threads, polled);
+    assert.equal(info.threads[0].version, threadVersion(thread));
+  } finally {
+    server.close();
+  }
+});
+
+test('local Resolve previews pending conversations and replies only to unchanged questions', t => {
+  const id = setupSession(t);
   const user = { type: 'user', name: 'You' } as const;
   const question = createThread(id, 'a.ts', 'old', 2, 2, 'Limit?', user, 'const limit = 50;');
   const other = createThread(id, '__general__', 'new', 0, 0, 'What changed?', user);

@@ -62,7 +62,7 @@ import {
   hashDiffFile,
   filePathForFile,
 } from './viewed.js';
-import { handleReviewRoute } from './review-routes.js';
+import { getReviewThreads, handleReviewRoute } from './review-routes.js';
 import { handleTourRoute } from './tour-routes.js';
 import { sendJson, sendError, readBody } from './http-utils.js';
 import {
@@ -442,7 +442,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           let threads;
           if (sessionId && capabilities.reviews && url.searchParams.get('includeThreads') === 'true') {
             try {
-              threads = getThreadsForSession(sessionId);
+              threads = getReviewThreads(sessionId);
             } catch {
               // The regular threads query can retry without blocking repo info.
             }

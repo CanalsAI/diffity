@@ -16,6 +16,10 @@ import {
 import { getCurrentSession } from './session.js';
 import { sendJson, sendError, withJsonBody } from './http-utils.js';
 
+export function getReviewThreads(sessionId: string, status?: ThreadStatus) {
+  return getThreadsForSession(sessionId, status).map(t => ({ ...t, version: threadVersion(t) }));
+}
+
 export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pathname: string, url: URL): boolean {
   if (pathname === '/api/sessions/current' && req.method === 'GET') {
     const session = getCurrentSession();
@@ -30,8 +34,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
       return true;
     }
     const status = url.searchParams.get('status') as ThreadStatus | null;
-    const threads = getThreadsForSession(sid, status || undefined);
-    sendJson(res, threads.map(t => ({ ...t, version: threadVersion(t) })));
+    sendJson(res, getReviewThreads(sid, status || undefined));
     return true;
   }
 
