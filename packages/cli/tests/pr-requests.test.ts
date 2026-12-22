@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
-import { closeDb } from '../src/db.js';
+import { closeDb, getDb } from '../src/db.js';
 import { answerRequest, createRequest, getAnswers, publishSuggestion } from '../src/pr-requests.js';
 
 const cwd = process.cwd();
@@ -26,6 +26,19 @@ after(() => {
   if (previousHome === undefined) delete process.env.DIFFITY_HOME;
   else process.env.DIFFITY_HOME = previousHome;
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('reports request age using the database clock for polling backoff', () => {
+  const selection = { path: 'a.ts', side: 'new' as const, start: 1, end: 1, snippet: 'return a;' };
+  const ask = () => createRequest(pr, head, { instructions: 'Why?', selection }).id;
+  const older = ask();
+  getDb().prepare('UPDATE pr_requests SET created = created - 31 WHERE request = ?').run(older);
+  const current = ask();
+  const pending = (id: string) => getAnswers(pr, head).find(row => row.request === id)!.pendingSeconds;
+  assert.ok(pending(older)! >= 31);
+  assert.ok(pending(current)! < 30);
+  answerRequest(current, '1', 'Explained');
+  assert.equal(pending(current), null);
 });
 
 function suggestion(threadNumber: number) {

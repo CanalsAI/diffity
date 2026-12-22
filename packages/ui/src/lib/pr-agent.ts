@@ -100,7 +100,10 @@ export async function addressReview(review: PublishedReview, target: PublishedTh
     ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
     : { selection: target };
   const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
-  const status = await sendAgent(review, '', id).catch(async error => {
+  // Send small selections with the request so simple questions need no separate CLI read.
+  const preview = Array.isArray(target) ? '' : JSON.stringify({ instructions, selection: target, head: review.head });
+  const message = !/[\x7f-\x9f]/.test(preview) && new TextEncoder().encode(preview).length <= 8192 ? preview : '';
+  const status = await sendAgent(review, message, id).catch(async error => {
     if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
     throw error;
   });
