@@ -8,6 +8,7 @@ interface CommentFormRowProps {
   startLine: number;
   endLine: number;
   focusRequest: LineSelection;
+  originalCode?: string;
   currentAuthor: CommentAuthor;
   onSubmit: (filePath: string, side: CommentSide, startLine: number, endLine: number, body: string, author: CommentAuthor) => void;
   onCancel: () => void;
@@ -17,7 +18,7 @@ interface CommentFormRowProps {
 export function CommentFormRow(props: CommentFormRowProps) {
   const { colSpan, filePath, side, startLine, endLine, focusRequest, currentAuthor, onSubmit, onCancel, viewMode } = props;
 
-  const draftKey = JSON.stringify(['comment', filePath, side, startLine, endLine]);
+  const draftKey = JSON.stringify(['comment', filePath, side, startLine, endLine, props.originalCode]);
 
   return (
     <CommentRow side={side} colSpan={colSpan} viewMode={viewMode}>

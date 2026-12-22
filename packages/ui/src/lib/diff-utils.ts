@@ -1,5 +1,4 @@
 import type { DiffFile, DiffHunk } from '@diffity/parser';
-import type { CommentSide } from '../components/comments/types';
 
 export type ViewMode = 'unified' | 'split';
 
@@ -244,46 +243,6 @@ export function buildChangeGroupPatch(file: DiffFile, hunk: DiffHunk, startIndex
   return patchLines.join('\n') + '\n';
 }
 
-
-export function extractLinesFromDiff(
-  hunks: DiffHunk[],
-  side: CommentSide,
-  startLine: number,
-  endLine: number,
-): string {
-  const result: string[] = [];
-  for (const hunk of hunks) {
-    for (const line of hunk.lines) {
-      const lineNum = side === 'old' ? line.oldLineNumber : line.newLineNumber;
-      if (lineNum === null || lineNum < startLine || lineNum > endLine) {
-        continue;
-      }
-      if (side === 'old' && (line.type === 'delete' || line.type === 'context')) {
-        result.push(line.content);
-      } else if (side === 'new' && (line.type === 'add' || line.type === 'context')) {
-        result.push(line.content);
-      }
-    }
-  }
-  return result.join('\n');
-}
-
-export function extractLinesFromExpandedLines(
-  lines: { type: string; content: string; oldLineNumber: number | null; newLineNumber: number | null }[],
-  side: CommentSide,
-  startLine: number,
-  endLine: number,
-): string {
-  const result: string[] = [];
-  for (const line of lines) {
-    const lineNum = side === 'old' ? line.oldLineNumber : line.newLineNumber;
-    if (lineNum === null || lineNum < startLine || lineNum > endLine) {
-      continue;
-    }
-    result.push(line.content);
-  }
-  return result.join('\n');
-}
 
 export function getStatusColor(status: string): string {
   switch (status) {

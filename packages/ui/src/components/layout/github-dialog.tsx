@@ -20,6 +20,7 @@ interface GitHubDialogProps {
   countFailed: boolean;
   onPushed: () => void;
   threads: CommentThread[];
+  matchesDiff: (thread: CommentThread) => boolean;
   sessionId: string | null;
   onPulled: () => void;
   onClose: () => void;
@@ -37,8 +38,7 @@ export function GitHubDialog(props: GitHubDialogProps) {
   const unresolvedFileThreads = threads.filter(
     t => !isThreadResolved(t) && t.filePath !== GENERAL_THREAD_FILE_PATH,
   );
-  const pushableThreads = unresolvedFileThreads.filter(t => t.comments.length === 1);
-  const multiCommentCount = unresolvedFileThreads.length - pushableThreads.length;
+  const pushableThreads = unresolvedFileThreads.filter(t => t.comments.length === 1 && props.matchesDiff(t));
   const localCount = unresolvedFileThreads.length;
 
   useModalEscape(onClose);
@@ -56,7 +56,7 @@ export function GitHubDialog(props: GitHubDialogProps) {
         endLine: t.endLine,
         body: t.comments[0].body,
       }));
-      const result = await pushCommentsToGitHub(comments);
+      const result = await pushCommentsToGitHub(comments, details);
       if (result.failed > 0) {
         const pushedMsg = result.pushed > 0 ? `${result.pushed} pushed, ` : '';
         toast.error(`${pushedMsg}${result.failed} failed`, {
@@ -135,13 +135,9 @@ export function GitHubDialog(props: GitHubDialogProps) {
                   : `${localCount} local comment${localCount !== 1 ? 's' : ''}`}
               </div>
               <div className="text-[11px] text-text-muted mt-0.5">
-                {pushableThreads.length > 0 && multiCommentCount > 0
-                  ? `${multiCommentCount} thread${multiCommentCount !== 1 ? 's' : ''} with replies can't be pushed`
-                  : pushableThreads.length > 0
-                    ? 'Single comments, ready to push'
-                    : localCount > 0
-                      ? 'Threads with replies can\'t be pushed'
-                      : 'No comments to push'}
+                {localCount > pushableThreads.length
+                  ? 'Threads with replies or unmatched lines stay local'
+                  : localCount > 0 ? 'Single comments, ready to push' : 'No comments to push'}
               </div>
             </div>
             {pushableThreads.length > 0 && (
