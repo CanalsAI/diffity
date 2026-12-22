@@ -71,6 +71,7 @@ it('keeps the saved request available to the agent after an unconfirmed handoff'
   const thread = { url: review.url + '#discussion_r1', comments: [{ author: 'alex', body: 'Check', at: '1' }] };
   await expect(addressReview(review, [thread], '')).rejects.toBeInstanceOf(UnconfirmedDelivery);
   expect(save).toHaveBeenCalledTimes(1);
+  expect(parent.postMessage.mock.calls[0][0]).toMatchObject({ request: 'saved', message: '' });
 });
 
 it('sends selected lines as their own private request', async () => {
@@ -85,7 +86,16 @@ it('sends selected lines as their own private request', async () => {
 
   await expect(addressReview(review, selection, 'Why?')).resolves.toEqual({ id: 'question', status: 'sent' });
   expect(JSON.parse(save.mock.calls[0][1].body)).toEqual({ selection, instructions: 'Why?' });
-  expect(parent.postMessage.mock.calls[0][0]).toMatchObject({ request: 'question', message: '' });
+  const payload = parent.postMessage.mock.calls[0][0];
+  expect(payload.request).toBe('question');
+  expect(JSON.parse(payload.message)).toEqual({ instructions: 'Why?', selection, head: review.head });
+
+  const followUp = { ...selection, conversation: [{ question: 'Why?', answer: 'To return the sum.' }] };
+  await addressReview(review, followUp, 'Which sum?');
+  expect(JSON.parse(parent.postMessage.mock.calls[1][0].message).selection).toEqual(followUp);
+
+  await addressReview(review, { ...selection, snippet: 'ä'.repeat(5000) }, 'Why?');
+  expect(parent.postMessage.mock.calls[2][0]).toMatchObject({ request: 'question', message: '' });
 });
 
 it('addresses open human and Bugbot threads but skips general, own, resolved and outdated comments', () => {

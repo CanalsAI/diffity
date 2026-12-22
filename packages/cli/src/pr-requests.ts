@@ -83,6 +83,7 @@ interface Answer {
   thread: string;
   version: string | null;
   confirmed: number;
+  pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
   instructions: string;
@@ -98,6 +99,7 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     (SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1) AS instructions,
     json_extract(context, '$.version') AS version,
     json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
+    CASE WHEN summary IS NULL THEN unixepoch() - created END AS pendingSeconds,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM pr_requests AS r WHERE ${visible}
       AND ((branch = @branch AND NOT @history)
@@ -120,7 +122,7 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
 // to a previous attempt also ends the wait for this version of a conversation.
 export function pendingAnswers(pr: string, ids: string[]) {
   // Start with the IDs so SQLite uses the request key instead of scanning every row for the PR.
-  return getDb().prepare(`SELECT thread, json_extract(context, '$.delivered') IS 1 AS confirmed
+  return getDb().prepare(`SELECT thread, unixepoch() - created AS pendingSeconds, json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
     WHERE ${visible} AND branch = @branch AND summary IS NULL
       AND (thread = request OR NOT EXISTS (
