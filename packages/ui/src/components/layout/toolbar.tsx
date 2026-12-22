@@ -2,7 +2,8 @@ import { ViewModeToggle, BranchBadge, DiffSummaryStats } from './toolbar-control
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchReviewCommentCount, type GitHubDetails } from '../../lib/api';
 import { useState, useCallback } from 'react';
-import type { DiffLine, ParsedDiff } from '@diffity/parser';
+import { matchingPatchLines } from '../../lib/comment-anchors';
+import type { ParsedDiff } from '@diffity/parser';
 import { getFilePath, isWorkingTreeRef } from '../../lib/diff-utils';
 import { EyeIcon } from '../icons/eye-icon';
 import { EyeOffIcon } from '../icons/eye-off-icon';
@@ -53,24 +54,8 @@ interface ToolbarProps {
   onSearchPrev: () => void;
 }
 
-function matchingLines(diff: ParsedDiff | undefined, thread: CommentThread): DiffLine[] | null {
-  const { filePath, side, startLine, endLine, anchorContent } = thread;
-  const file = diff?.files.find(f => getFilePath(f) === filePath);
-  if (!file) return null;
-
-  const lines: DiffLine[] = [];
-  for (const hunk of file.hunks) {
-    for (const line of hunk.lines) {
-      const lineNum = side === 'old' ? line.oldLineNumber : line.newLineNumber;
-      if (lineNum !== null && lineNum >= startLine && lineNum <= endLine) {
-        lines.push(line);
-      }
-    }
-  }
-
-  if (lines.length !== endLine - startLine + 1) return null;
-  if (anchorContent != null && lines.map(line => line.content).join('\n') !== anchorContent) return null;
-  return lines;
+function matchingLines(diff: ParsedDiff | undefined, thread: CommentThread) {
+  return matchingPatchLines(diff?.files.find(f => getFilePath(f) === thread.filePath), thread);
 }
 
 function formatThreadsForCopy(threads: CommentThread[], diff?: ParsedDiff, diffRef?: string): string {

@@ -1,4 +1,4 @@
-import { indexLines, placeThreads, readRange } from '../../lib/comment-anchors';
+import { indexLines, needsBaseForRange, placeThreads } from '../../lib/comment-anchors';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -120,10 +120,9 @@ export function FileBlock(props: FileBlockProps) {
     if (!needsLines) return indexLines([], []);
     return indexLines(file.hunks, [...expansions.values()].flatMap(gap => [...gap.linesFromTop, ...gap.linesFromBottom]));
   }, [file.hunks, expansions, needsLines]);
-  const inDiff = (range: LineSelection) => readRange(visible[range.side], range.startLine, range.endLine);
   const needsBase = !isNewFile && !file.isBinary && (
-    (selection && inDiff(selection) === null) ||
-    allFileThreads.some(t => t.anchorContent != null && inDiff(t) !== t.anchorContent)
+    (selection && needsBaseForRange(visible, selection)) ||
+    allFileThreads.some(t => needsBaseForRange(visible, t))
   );
   const { data: baseLines, isFetching } = useQuery(fileContentOptions(fileContentPath, needsBase, baseRef, file.oldBlob));
   const { anchored: fileThreads, orphaned: orphanedThreads, codeAt } = useMemo(() =>
