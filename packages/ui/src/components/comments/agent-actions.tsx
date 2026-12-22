@@ -10,11 +10,9 @@ export function OpenAgent() {
     window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>;
 }
 
-export function AgentProgress({ children }: { children: string }) {
-  return <span className="inline-flex items-center gap-1.5"><Spinner className="size-3 motion-reduce:animate-none" />{children}</span>;
+export function AgentProgress({ children, queued }: { children?: string; queued?: boolean }) {
+  return <span className="inline-flex items-center gap-1.5"><Spinner className="size-3 motion-reduce:animate-none" />{queued && 'Queued · '}{children ?? 'Waiting for the agent’s reply here…'}</span>;
 }
-
-export const waitingForReply = 'Waiting for the agent’s reply here…';
 
 export const primaryActionClass = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
 

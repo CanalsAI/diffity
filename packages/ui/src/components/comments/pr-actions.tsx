@@ -7,7 +7,7 @@ import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, address
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
-import { primaryActionClass, AgentProgress, AddressWithAgent, OpenAgent, waitingForReply } from './agent-actions';
+import { primaryActionClass, AgentProgress, AddressWithAgent, OpenAgent } from './agent-actions';
 import { CommentBubble, CommentCard } from './comment-bubble';
 import { DEFAULT_AUTHOR, type Comment } from './types';
 import { useCommentDraftState } from './comment-drafts';
@@ -44,12 +44,14 @@ function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier
   </CommentCard>;
 }
 
+const waitingForReply = <AgentProgress />;
+
 function PrivateReceipt({ note, answer, onReply }: { note: Receipt; answer?: Answer; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   let label: React.ReactNode = note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
   if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
   else if (answer?.confirmed && answer.summary === null) {
-    label = <AgentProgress>{note.status === 'queued' ? 'Queued · ' + waitingForReply : waitingForReply}</AgentProgress>;
+    label = <AgentProgress queued={note.status === 'queued'} />;
   }
   return <div role="status" className="rounded-lg bg-bg-tertiary">
     <CommentBubble comment={note} />
@@ -264,7 +266,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
     {sent && thread && <PrivateReceipt note={sent} answer={answer} />}
     {answer && !answer.summary && !sent && !pending && <p role="status" className="text-xs text-text-secondary">
-      {answer.confirmed ? <AgentProgress>{waitingForReply}</AgentProgress> : 'Delivery unconfirmed. Check the agent before sending again.'}
+      {answer.confirmed ? waitingForReply : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
     {previous?.summary && !(sent && answer) && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {outdatedEdit && <div className="space-y-2 text-xs">

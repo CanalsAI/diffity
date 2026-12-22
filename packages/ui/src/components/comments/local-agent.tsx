@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { reviewHost } from '../../hooks/use-review-host';
 import { createThread, replyToThread } from '../../lib/api';
 import { sendWorkspaceAgent, UnconfirmedDelivery } from '../../lib/pr-agent';
-import { AddressWithAgent, AgentInstructionsDialog, AgentProgress, OpenAgent, useAgentInstructions, waitingForReply } from './agent-actions';
+import { AddressWithAgent, AgentInstructionsDialog, AgentProgress, OpenAgent, useAgentInstructions } from './agent-actions';
 import { DEFAULT_AUTHOR, type CommentThread, type LineSelection } from './types';
 
 export type LocalTarget = (LineSelection & { anchorContent?: string }) | CommentThread;
@@ -177,8 +177,7 @@ export function LocalThreadAction({ thread }: { thread: CommentThread }) {
   return <div className="px-4 pb-2 text-xs text-text-secondary">
     {state ? <div role="status" className="flex items-center gap-2">
       {state === 'unconfirmed' ? 'Delivery unconfirmed. Check the agent before sending again.'
-        : <AgentProgress>{state === 'sending' ? 'Sending to workspace agent…'
-          : state === 'queued' ? 'Queued · ' + waitingForReply : waitingForReply}</AgentProgress>}
+        : <AgentProgress queued={state === 'queued'}>{state === 'sending' ? 'Sending to workspace agent…' : undefined}</AgentProgress>}
       <OpenAgent />
     </div> : <AddressWithAgent disabled={false} sending={agent.busy}
       onSend={() => agent.address(thread, false)} onInstructions={() => agent.address(thread, true)} />}
