@@ -4,7 +4,7 @@ import type { PublishedReview } from '@diffity/github';
 import { useCommentDraftState } from './comment-drafts';
 import { reviewHost } from '../../hooks/use-review-host';
 import { apiFetch } from '../../lib/api';
-import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled, type Lines } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled, reviewHistoryOnly, type Lines } from '../../lib/pr-agent';
 
 export interface Answer {
   request: string;
@@ -27,8 +27,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   review: PublishedReview; hidden: boolean; stale: StaleReason; onAnswered: () => void; children: ReactNode;
 }) {
   const enabled = reviewDraftsEnabled();
-  const historyOnly = !!reviewHost() && new URLSearchParams(location.search).get('reviewHistory') === '1';
-  const url = answersUrl(review) + (historyOnly ? '&reviewHistory=1' : '');
+  const url = answersUrl(review);
   const client = useQueryClient();
   const previousCompleted = useRef<Set<string> | null>(null);
   const { data: results, isPending: loadingAnswers, isFetching } = useQuery({
@@ -49,7 +48,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
       }
       return apiFetch<Answer[]>(url, { signal });
     },
-    enabled: (enabled || historyOnly) && !hidden,
+    enabled: (enabled || reviewHistoryOnly()) && !hidden,
     refetchInterval: ({ state }) => {
       if (state.status === 'error') return 3000;
       if (state.data?.some(a => a.pendingSeconds != null && a.pendingSeconds < 30)) return 250;

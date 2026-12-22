@@ -104,6 +104,9 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     FROM pr_requests AS r WHERE ${visible}
       AND ((branch = @branch AND NOT @history)
         OR (summary IS NOT NULL AND (@history OR @revision IS NOT NULL)))
+      AND (@history OR branch = @branch OR thread = request OR NOT EXISTS (
+        SELECT 1 FROM pr_requests WHERE ${visible} AND branch = @branch AND thread = r.thread
+      ))
       AND (thread != request OR (head = @head AND (@revision IS NULL OR
         coalesce(json_extract(context, '$.selection.revision'), @revision) = @revision)))
     ORDER BY rowid DESC`)
@@ -126,8 +129,8 @@ export function pendingAnswers(pr: string, ids: string[]) {
     FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
     WHERE ${visible} AND branch = @branch AND summary IS NULL
       AND (thread = request OR NOT EXISTS (
-        SELECT 1 FROM pr_requests WHERE ${visible} AND thread = pending.thread AND
-          ((rowid > pending.rowid AND (branch = @branch OR summary IS NOT NULL)) OR
+        SELECT 1 FROM pr_requests WHERE ${visible} AND branch = @branch AND thread = pending.thread AND
+          (rowid > pending.rowid OR
             (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
       ))`).all({ pr, branch: getCurrentBranch(), ids: JSON.stringify(ids) });
 }

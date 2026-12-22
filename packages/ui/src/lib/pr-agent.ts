@@ -84,8 +84,14 @@ export function reviewDraftsEnabled() {
   return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
 }
 
+export function reviewHistoryOnly() {
+  return new URLSearchParams(location.search).get('reviewHistory') === '1' && !!reviewHost();
+}
+
 export function answersUrl(review: PublishedReview) {
-  return '/api/github/published-review?' + new URLSearchParams({ pr: review.url, agentHead: review.head, revision: review.revision });
+  const params = new URLSearchParams({ pr: review.url, agentHead: review.head, revision: review.revision });
+  if (reviewHistoryOnly()) params.set('reviewHistory', '1');
+  return '/api/github/published-review?' + params;
 }
 
 export function privateAction<T>(review: PublishedReview, body: unknown) {
