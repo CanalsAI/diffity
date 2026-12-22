@@ -6,7 +6,7 @@ import { getDb } from './db.js';
 interface RequestBody {
   instructions: string;
   threads?: PublishedThread[];
-  selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string };
+  selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string; replyTo?: string; revision?: string };
 }
 
 export function createRequest(pr: string, head: string, { instructions, threads, selection }: RequestBody) {
@@ -17,8 +17,9 @@ export function createRequest(pr: string, head: string, { instructions, threads,
   const insert = db.prepare(`INSERT INTO pr_requests
     (request, item, pr, head, branch, instructions, thread, context, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())`);
   if (selection) {
-    const { path, side, start, end, snippet } = selection;
+    const { path, side, start, end, snippet, replyTo, revision } = selection;
     if (threads || !instructions.trim() || typeof path !== 'string' || !path || typeof snippet !== 'string' ||
+        (replyTo !== undefined && typeof replyTo !== 'string') || (revision !== undefined && typeof revision !== 'string') ||
         !['old', 'new'].includes(side) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
       throw new Error('Expected a selection and instructions.');
     }
@@ -64,13 +65,12 @@ export function answerRequest(id: string, item: string, summary: string, suggest
     throw new Error('Expected an item, private summary and optional suggestion of at most 65,536 characters.');
   }
   const result = getDb().prepare(`UPDATE pr_requests SET summary = ?, suggestion = CASE WHEN thread != request THEN ? END,
-    context = json_object('url', thread, 'version', json_extract(context, '$.version'),
-      'observedAt', json_extract(context, '$.observedAt'))
+    context = CASE WHEN thread = request THEN json_remove(context, '$.selection.conversation')
+      ELSE json_object('url', thread, 'version', json_extract(context, '$.version'),
+        'observedAt', json_extract(context, '$.observedAt')) END
     WHERE request = ? AND item = ? AND branch = ? AND summary IS NULL`)
     .run(summary.trim(), suggestion?.trim() || null, id, item, getCurrentBranch());
   if (!result.changes) throw new Error('Unknown or already answered request item in this checkout.');
-  getDb().prepare(`UPDATE pr_requests SET instructions = ''
-    WHERE request = ? AND NOT EXISTS (SELECT 1 FROM pr_requests WHERE request = ? AND summary IS NULL)`).run(id, id);
 }
 
 export function confirmDelivery(pr: string, request: string) {
@@ -86,22 +86,53 @@ interface Answer {
   pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
+  instructions: string;
+  created: number;
+  selection?: RequestBody['selection'];
 }
 
-export function getAnswers(pr: string, head: string) {
-  const rows = getDb().prepare(`SELECT request, thread, summary, suggestion, json_extract(context, '$.version') AS version,
+const visible = `pr = @pr AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day'))`;
+
+export function getAnswers(pr: string, head: string, historyOnly = false, revision?: string) {
+  const rows = getDb().prepare(`SELECT request, thread, summary, created,
+    CASE WHEN NOT @history AND branch = @branch THEN suggestion END AS suggestion,
+    (SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1) AS instructions,
+    json_extract(context, '$.version') AS version,
+    json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
     CASE WHEN summary IS NULL THEN unixepoch() - created END AS pendingSeconds,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
-    FROM pr_requests WHERE pr = ? AND branch = ? AND (thread != request OR head = ?)
-      AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day')) ORDER BY rowid DESC`)
-    .all(pr, getCurrentBranch(), head) as Answer[];
+    FROM pr_requests AS r WHERE ${visible}
+      AND ((branch = @branch AND NOT @history)
+        OR (summary IS NOT NULL AND (@history OR @revision IS NOT NULL)))
+      AND (@history OR branch = @branch OR thread = request OR NOT EXISTS (
+        SELECT 1 FROM pr_requests WHERE ${visible} AND branch = @branch AND thread = r.thread
+      ))
+      AND (thread != request OR (head = @head AND (@revision IS NULL OR
+        coalesce(json_extract(context, '$.selection.revision'), @revision) = @revision)))
+    ORDER BY rowid DESC`)
+    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null })[];
   const answers = new Map<string, Answer>();
-  for (const row of rows) {
+  for (const { anchor, ...row } of rows) {
+    if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
     const latest = answers.get(row.thread);
     // A late answer to an earlier attempt still applies to the same conversation.
     if (!latest || (row.version === latest.version && !latest.summary && row.summary)) answers.set(row.thread, row);
   }
   return [...answers.values()];
+}
+
+// Read only the requested items and retries of those same threads. A late answer
+// to a previous attempt also ends the wait for this version of a conversation.
+export function pendingAnswers(pr: string, ids: string[]) {
+  // Start with the IDs so SQLite uses the request key instead of scanning every row for the PR.
+  return getDb().prepare(`SELECT thread, unixepoch() - created AS pendingSeconds, json_extract(context, '$.delivered') IS 1 AS confirmed
+    FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
+    WHERE ${visible} AND branch = @branch AND summary IS NULL
+      AND (thread = request OR NOT EXISTS (
+        SELECT 1 FROM pr_requests WHERE ${visible} AND branch = @branch AND thread = pending.thread AND
+          (rowid > pending.rowid OR
+            (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
+      ))`).all({ pr, branch: getCurrentBranch(), ids: JSON.stringify(ids) });
 }
 
 export function cancelRequest(pr: string, request: string) {

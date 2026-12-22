@@ -4,7 +4,7 @@ import type { PublishedReview } from '@diffity/github';
 import { useCommentDraftState } from './comment-drafts';
 import { reviewHost } from '../../hooks/use-review-host';
 import { apiFetch } from '../../lib/api';
-import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, addressReview, answersUrl, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled, reviewHistoryOnly, type Lines } from '../../lib/pr-agent';
 
 export interface Answer {
   request: string;
@@ -14,6 +14,9 @@ export interface Answer {
   pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
+  instructions?: string;
+  created?: number;
+  selection?: Lines;
 }
 
 type StaleReason = 'refreshing' | 'revision' | 'failed' | null;
@@ -26,9 +29,26 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   const enabled = reviewDraftsEnabled();
   const url = answersUrl(review);
   const client = useQueryClient();
+  const previousCompleted = useRef<Set<string> | null>(null);
   const { data: results, isPending: loadingAnswers, isFetching } = useQuery({
-    queryKey: [url], queryFn: ({ signal }) => apiFetch<Answer[]>(url, { signal }),
-    enabled: enabled && !hidden,
+    queryKey: [url],
+    queryFn: async ({ signal }) => {
+      // Only poll outstanding requests. Always reload the review on resume or after a send.
+      const state = client.getQueryState<Answer[]>([url]);
+      if (previousCompleted.current && state?.data && !state.isInvalidated) {
+        const waiting = state.data.filter(a => a.summary === null);
+        const ids = [...new Set(waiting.map(a => a.request))];
+        if (ids.length && ids.length <= 100) {
+          const pending = await apiFetch<Pick<Answer, 'thread' | 'confirmed' | 'pendingSeconds'>[]>(url + '&pending=' + ids.join(','), { signal });
+          const statuses = new Map(pending.map(a => [a.thread, a]));
+          if (statuses.size === waiting.length && waiting.every(a => statuses.get(a.thread)?.confirmed === a.confirmed)) {
+            return state.data.map(a => a.summary === null ? { ...a, pendingSeconds: statuses.get(a.thread)!.pendingSeconds } : a);
+          }
+        }
+      }
+      return apiFetch<Answer[]>(url, { signal });
+    },
+    enabled: (enabled || reviewHistoryOnly()) && !hidden,
     refetchInterval: ({ state }) => {
       if (state.status === 'error') return 3000;
       if (state.data?.some(a => a.pendingSeconds != null && a.pendingSeconds < 30)) return 250;
@@ -36,7 +56,6 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
       return state.data?.some(a => a.summary === null) ? 3000 : false;
     },
   });
-  const previousCompleted = useRef<Set<string> | null>(null);
   useEffect(() => {
     // The host refreshes the PR on resume. Ignore cached answers until the first fresh read.
     if (hidden) { previousCompleted.current = null; return; }

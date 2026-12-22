@@ -57,7 +57,16 @@ function AgentProgress({ children }: { children: string }) {
 
 const waitingForReply = 'Waiting for the agent’s reply here…';
 
-function PrivateReceipt({ note, answer, onReply }: { note: Receipt; answer?: Answer; onReply?: () => void }) {
+export function savedReceipt(answer: Answer): Receipt | undefined {
+  if (!answer.instructions || !answer.created) return;
+  return {
+    id: answer.request, author: DEFAULT_AUTHOR, body: answer.instructions,
+    createdAt: new Date(answer.created * 1000).toISOString(),
+    status: answer.confirmed ? 'sent' : 'unconfirmed',
+  };
+}
+
+function PrivateReceipt({ note, answer, earlier, onReply }: { note: Receipt; answer?: Answer; earlier?: boolean; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   let label: React.ReactNode = note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
   if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
@@ -67,7 +76,7 @@ function PrivateReceipt({ note, answer, onReply }: { note: Receipt; answer?: Ans
   return <div role="status" className="rounded-lg bg-bg-tertiary">
     <CommentBubble comment={note} />
     {answer?.summary ? <div className="px-1.5 pt-1 pb-1.5">
-      <PrivateAnswer summary={answer.summary} onReply={onReply} />
+      <PrivateAnswer summary={answer.summary} earlier={earlier} onReply={onReply} />
     </div> : <p role={uncertain ? 'alert' : undefined} className="flex items-center gap-2 px-4 pb-2 text-xs text-text-secondary">{label} <OpenAgent /></p>}
   </div>;
 }
@@ -107,14 +116,17 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
   const target = followUpTo ? 'follow-up:' + followUpTo : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
-  const [receipt, setReceipt] = useState<{ key: string; note: Receipt } | null>(() => {
+  const [receipt, setReceipt] = useState<{ key: string; note: Receipt; replaces?: string } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
   });
-  const sent = receipt?.key === receiptKey ? receipt.note : null;
+  const local = receipt?.key === receiptKey ? receipt : undefined;
   const client = useQueryClient();
   const [publicStatus, setPublicStatus] = useState('');
   const answers = useContext(AgentAnswers);
-  const previous = answers?.get(thread?.url ?? '');
+  const cached = answers?.get(thread?.url ?? '');
+  // A just-sent question may have replaced the cached answer before the refetch finishes.
+  const previous = cached && cached.request === local?.replaces && !(cached.summary && cached.version === version) ? undefined : cached;
+  const sent = previous && previous.request !== local?.note.id ? savedReceipt(previous) : local?.note;
   const answer = previous?.version === version ? previous : undefined;
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
@@ -164,7 +176,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
         let delivery: { status: Receipt['status']; id: string };
         try {
           delivery = reviewDraftsEnabled()
-            ? await addressReview(review, thread ? [thread] : lines!, draft.trim())
+            ? await addressReview(review, thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }, draft.trim())
                 .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
             : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
         } catch (error) {
@@ -172,7 +184,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
           delivery = { id: error.request, status: 'unconfirmed' };
         }
         const note = { ...delivery, author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString() };
-        const receipt = { key: receiptKey, note };
+        const receipt = { key: receiptKey, note, replaces: cached?.request };
         if (thread) { try { sessionStorage.setItem(receiptKey, JSON.stringify(receipt)); } catch {} }
         setReceipt(receipt);
         onSent?.(note);
@@ -275,11 +287,11 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     </fieldset>;
   }
   return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
-    {sent && thread && <PrivateReceipt note={sent} answer={answer} />}
+    {sent && thread && <PrivateReceipt note={sent} answer={previous} earlier={!answer} />}
     {answer && !answer.summary && !sent && !pending && <p role="status" className="text-xs text-text-secondary">
       {answer.confirmed ? <AgentProgress>{waitingForReply}</AgentProgress> : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
-    {previous?.summary && !(sent && answer) && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
+    {previous?.summary && !sent && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {outdatedEdit && <div className="space-y-2 text-xs">
       <p>The suggestion changed. Copy your draft before discarding it.</p>
       <textarea readOnly aria-label="Previous draft" value={edit.text} className="w-full rounded border border-border bg-bg p-2 text-sm" />

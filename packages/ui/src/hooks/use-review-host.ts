@@ -13,6 +13,14 @@ export function useReviewHost(refresh: () => Promise<boolean>, pause: () => void
   const resume = useEffectEvent(refresh);
   const freeze = useEffectEvent(pause);
 
+  // A hidden parent cannot prevent a cross-origin child editor from taking focus.
+  useEffect(() => {
+    if (!hidden) return;
+    const previous = document.body.inert;
+    document.body.inert = true;
+    return () => { document.body.inert = previous; };
+  }, [hidden]);
+
   useEffect(() => {
     const host = reviewHost();
     if (!host) return;

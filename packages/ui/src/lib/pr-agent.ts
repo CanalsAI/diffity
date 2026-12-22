@@ -3,7 +3,7 @@ import type { PublishedReview, PublishedThread } from '@diffity/github';
 import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
 
-export type Lines = ReturnType<typeof selectedLines> & { conversation?: { question: string; answer: string }[] };
+export type Lines = ReturnType<typeof selectedLines> & { revision?: string; replyTo?: string; conversation?: { question: string; answer: string }[] };
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
 export function canReply(thread?: PublishedThread) {
@@ -84,8 +84,14 @@ export function reviewDraftsEnabled() {
   return !!reviewHost() && params.get('workspaceAgent') === '1' && params.get('reviewDrafts') === '1';
 }
 
+export function reviewHistoryOnly() {
+  return new URLSearchParams(location.search).get('reviewHistory') === '1' && !!reviewHost();
+}
+
 export function answersUrl(review: PublishedReview) {
-  return '/api/github/published-review?' + new URLSearchParams({ pr: review.url, agentHead: review.head });
+  const params = new URLSearchParams({ pr: review.url, agentHead: review.head, revision: review.revision });
+  if (reviewHistoryOnly()) params.set('reviewHistory', '1');
+  return '/api/github/published-review?' + params;
 }
 
 export function privateAction<T>(review: PublishedReview, body: unknown) {
@@ -99,6 +105,7 @@ export async function addressReview(review: PublishedReview, target: PublishedTh
   const context = Array.isArray(target)
     ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
     : { selection: target };
+  instructions ||= defaultRequest;
   const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
   // Send small selections with the request so simple questions need no separate CLI read.
   const preview = Array.isArray(target) ? '' : JSON.stringify({ instructions, selection: target, head: review.head });
