@@ -1,7 +1,7 @@
 import { AgentReview, AgentAnswers, type Answer } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
-import { PrActions, LineConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
+import { PrActions, PrivateConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -195,7 +195,7 @@ function FileDiff(props: FileFrameProps & {
       })}
         {receipts?.map(({note, replies, anchor}) => (
           <CommentRow key={note.id} side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
-            <div id={'private-' + note.id}><LineConversation note={note} replies={replies} lines={anchor} onReply={reply =>
+            <div id={'private-' + note.id}><PrivateConversation note={note} replies={replies} lines={anchor} onReply={reply =>
               updateNotes(items => [...items.filter(item => item.note.id !== note.id),
                 { anchor, note, replies: [...(replies ?? []), reply] }])} /></div>
           </CommentRow>
@@ -264,7 +264,8 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
       key.startsWith('change:') || key.startsWith('suggestion:'))) return true;
     // A new reply can invalidate an edited suggestion even when the code is identical.
     return review.threads.some(thread => {
-      const editing = drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
+      const editing = [...drafts.keys()].some(key => key.startsWith('follow-up:' + thread.url + ':') && key.endsWith(':draft')) ||
+        drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
       if (!editing && !drafts.has('thread:' + thread.url + ':draft') && !drafts.has('quote:' + thread.url)) return false;
       const updated = next.threads.find(t => t.url === thread.url);
       if (!updated || (updated.isOutdated && updated.isResolved)) return true;

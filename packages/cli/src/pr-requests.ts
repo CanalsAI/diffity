@@ -6,16 +6,40 @@ import { getDb } from './db.js';
 interface RequestBody {
   instructions: string;
   threads?: PublishedThread[];
+  followUp?: { replyTo: string; thread: PublishedThread };
   selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string; replyTo?: string; revision?: string };
 }
 
-export function createRequest(pr: string, head: string, { instructions, threads, selection }: RequestBody) {
+export function createRequest(pr: string, head: string, { instructions, threads, selection, followUp }: RequestBody, revision?: string) {
   if (typeof instructions !== 'string') throw new Error('Expected instructions.');
   const id = randomUUID();
   const db = getDb();
   const branch = getCurrentBranch();
   const insert = db.prepare(`INSERT INTO pr_requests
     (request, item, pr, head, branch, instructions, thread, context, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())`);
+  if (followUp) {
+    const { thread, replyTo } = followUp;
+    if (threads || selection || !instructions.trim() || !thread?.url?.startsWith(pr + '#') ||
+        !Array.isArray(thread.comments) || !thread.comments.length) {
+      throw new Error('Expected a follow-up to an answered PR conversation.');
+    }
+    return db.transaction(() => {
+      const answers = new Map(getAnswers(pr, head, false, revision).map(answer => [answer.thread, answer]));
+      const root = answers.get(thread.url);
+      if (!root?.summary || root.version !== thread.version || (root.followUps?.at(-1) ?? root.request) !== replyTo) {
+        throw new Error('This conversation changed. Refresh the PR before replying.');
+      }
+      const privateConversation = [thread.url, ...(root.followUps ?? [])].map(key => {
+        const turn = answers.get(key);
+        if (!turn?.summary) throw new Error('Wait for the agent to answer before replying.');
+        return { question: turn.instructions, answer: turn.summary };
+      });
+      // Keep the original GitHub suggestion attached to the root, even after a private reply.
+      const context = { ...thread, replyTo: root.request, privateConversation };
+      insert.run(id, 1, pr, head, branch, instructions, id, JSON.stringify(context));
+      return { id };
+    })();
+  }
   if (selection) {
     const { path, side, start, end, snippet, replyTo, revision } = selection;
     if (threads || !instructions.trim() || typeof path !== 'string' || !path || typeof snippet !== 'string' ||
@@ -65,7 +89,9 @@ export function answerRequest(id: string, item: string, summary: string, suggest
     throw new Error('Expected an item, private summary and optional suggestion of at most 65,536 characters.');
   }
   const result = getDb().prepare(`UPDATE pr_requests SET summary = ?, suggestion = CASE WHEN thread != request THEN ? END,
-    context = CASE WHEN thread = request THEN json_remove(context, '$.selection.conversation')
+    context = CASE WHEN thread = request AND json_extract(context, '$.replyTo') IS NOT NULL
+      THEN json_object('url', json_extract(context, '$.url'), 'replyTo', json_extract(context, '$.replyTo'))
+      WHEN thread = request THEN json_remove(context, '$.selection.conversation')
       ELSE json_object('url', thread, 'version', json_extract(context, '$.version'),
         'observedAt', json_extract(context, '$.observedAt')) END
     WHERE request = ? AND item = ? AND branch = ? AND summary IS NULL`)
@@ -89,6 +115,7 @@ interface Answer {
   instructions: string;
   created: number;
   selection?: RequestBody['selection'];
+  followUps?: string[];
 }
 
 const visible = `pr = @pr AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day'))`;
@@ -98,6 +125,7 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     CASE WHEN NOT @history AND branch = @branch THEN suggestion END AS suggestion,
     (SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1) AS instructions,
     json_extract(context, '$.version') AS version,
+    json_extract(context, '$.replyTo') AS parent, json_extract(context, '$.url') AS url,
     json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
     CASE WHEN summary IS NULL THEN unixepoch() - created END AS pendingSeconds,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
@@ -107,16 +135,22 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
       AND (@history OR branch = @branch OR thread = request OR NOT EXISTS (
         SELECT 1 FROM pr_requests WHERE ${visible} AND branch = @branch AND thread = r.thread
       ))
-      AND (thread != request OR (head = @head AND (@revision IS NULL OR
+      AND (thread != request OR json_extract(context, '$.replyTo') IS NOT NULL OR (head = @head AND (@revision IS NULL OR
         coalesce(json_extract(context, '$.selection.revision'), @revision) = @revision)))
     ORDER BY rowid DESC`)
-    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null })[];
+    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; parent: string | null; url: string | null })[];
   const answers = new Map<string, Answer>();
-  for (const { anchor, ...row } of rows) {
+  for (const { anchor, parent, url, ...row } of rows) {
     if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
     const latest = answers.get(row.thread);
     // A late answer to an earlier attempt still applies to the same conversation.
     if (!latest || (row.version === latest.version && !latest.summary && row.summary)) answers.set(row.thread, row);
+  }
+  // A bulk request covers several threads, so match both the URL and the request.
+  for (const { request, parent, url } of rows.reverse()) {
+    if (!parent || !url) continue;
+    const root = answers.get(url);
+    if (root?.request === parent) (root.followUps ??= []).push(request);
   }
   return [...answers.values()];
 }

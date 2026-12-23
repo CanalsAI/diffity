@@ -515,7 +515,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
                 else dismissSuggestion(pr, body.dismiss, body.thread);
                 sendJson(res, { ok: true });
               } else {
-                sendJson(res, createRequest(pr, agentHead, body));
+                sendJson(res, createRequest(pr, agentHead, body, url.searchParams.get('revision') ?? undefined));
               }
             } catch (error) {
               sendError(res, 400, (error as Error).message);
