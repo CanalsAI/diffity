@@ -27,6 +27,7 @@ import { FileViewer } from './file-viewer';
 import { MarkdownPreview } from './markdown-preview';
 import { SvgPreview } from './svg-preview';
 import { PathComments } from '../comments/path-comments';
+import { LocalAgentReview } from '../comments/local-agent';
 import { CommentToolbarActions } from '../comments/comment-toolbar-actions';
 import { OptionsMenu } from '../layout/options-menu';
 import { GitBranchIcon } from '../icons/git-branch-icon';
@@ -426,6 +427,7 @@ export function TreePage(props: TreePageProps) {
   const entries = entriesData?.entries ?? [];
 
   return (
+    <LocalAgentReview saveComment={commentActions.saveComment} session={sessionId} threads={threads} hidden={false}>
     <div className='flex flex-col h-screen bg-bg text-text'>
       <div className='flex items-center gap-3 px-4 py-1.5 bg-bg-secondary border-b border-border font-sans text-xs'>
         <div className='flex items-center gap-2.5 min-w-0 shrink'>
@@ -588,5 +590,6 @@ export function TreePage(props: TreePageProps) {
         )}
       </div>
     </div>
+    </LocalAgentReview>
   );
 }

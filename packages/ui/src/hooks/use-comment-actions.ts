@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { CommentAuthor, CommentSide, LineSelection } from '../components/comments/types';
+import type { CommentAuthor, CommentSide, CommentThread, LineSelection } from '../components/comments/types';
 import * as api from '../lib/api';
 
 export function useCommentActions(sessionId: string | null, enabled: boolean) {
@@ -14,14 +14,26 @@ export function useCommentActions(sessionId: string | null, enabled: boolean) {
     if (!enabled) return;
     if ('id' in target) {
       const reply = await api.replyToThread(target.id, body, author);
+      const { threadVersion, ...comment } = reply;
+      await queryClient.cancelQueries({ queryKey: ['threads', sessionId] });
+      queryClient.setQueryData<CommentThread[]>(['threads', sessionId], (threads) => threads?.map((thread) => {
+        if (thread.id !== target.id || thread.comments.some((item) => item.id === comment.id)) return thread;
+        return {
+          ...thread,
+          version: threadVersion,
+          status: author.type === 'user' ? 'open' : thread.status,
+          updatedAt: comment.createdAt,
+          comments: [...thread.comments, comment],
+        };
+      }));
       invalidateThreads();
-      return { id: target.id, version: reply.threadVersion };
+      return { id: target.id, version: threadVersion };
     }
     if (!sessionId) return;
     const thread = await api.createThread({ sessionId, ...target, body, author });
     invalidateThreads();
     return thread;
-  }, [enabled, sessionId, invalidateThreads]);
+  }, [enabled, sessionId, invalidateThreads, queryClient]);
 
   const addThread = useCallback((filePath: string, side: CommentSide, startLine: number, endLine: number, body: string, author: CommentAuthor, anchorContent?: string) => {
     void saveComment({ filePath, side, startLine, endLine, anchorContent }, body, author);

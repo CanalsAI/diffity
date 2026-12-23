@@ -96,6 +96,7 @@ export function PathComments(props: PathCommentsProps) {
                       setIsExpanded(false);
                     }
                   }}
+                  agentTarget={{ filePath: `__path__:${pathKey}`, side: 'new', startLine: 0, endLine: 0 }}
                   placeholder={`Comment on ${label}...`}
                   submitLabel="Comment"
                 />
