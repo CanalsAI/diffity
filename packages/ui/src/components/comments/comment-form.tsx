@@ -90,11 +90,16 @@ export function CommentEditor({
     onSubmit(trimmed);
   };
 
+  const sendDisabled = saving || agentBusy || !body.trim();
+  const handleSend = () => {
+    if (!sendDisabled) onSendToAgent?.(body.trim());
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      if (agentShortcut) {
-        if (!saving && !agentBusy && body.trim()) onSendToAgent?.(body.trim());
+      if (agentShortcut || (e.shiftKey && onSendToAgent)) {
+        handleSend();
       } else {
         handleSubmit();
       }
@@ -140,13 +145,19 @@ export function CommentEditor({
         </button>
         <button
           onClick={handleSubmit}
+          title={agentShortcut ? undefined : '⌘/Ctrl+Enter'}
+          aria-keyshortcuts={agentShortcut ? undefined : 'Meta+Enter Control+Enter'}
           disabled={saving || !body.trim() || submitDisabled}
           className="px-3 py-1.5 text-xs font-medium rounded-md bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {submitLabel}
         </button>
-        {onSendToAgent && <button className={primaryActionClass} disabled={saving || agentBusy || !body.trim()}
-          onClick={() => onSendToAgent(body.trim())}>
+        {onSendToAgent && <button className={primaryActionClass} disabled={sendDisabled}
+          title={agentShortcut ? '⌘/Ctrl+Enter or ⌘/Ctrl+Shift+Enter' : '⌘/Ctrl+Shift+Enter'}
+          aria-keyshortcuts={agentShortcut
+            ? 'Meta+Enter Control+Enter Meta+Shift+Enter Control+Shift+Enter'
+            : 'Meta+Shift+Enter Control+Shift+Enter'}
+          onClick={handleSend}>
           {saving ? 'Sending…' : 'Send to agent'}
         </button>}
       </div>
