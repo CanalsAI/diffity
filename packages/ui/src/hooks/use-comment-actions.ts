@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { CommentAuthor, CommentSide, LineSelection } from '../components/comments/types';
+import type { CommentAuthor, CommentSide, CommentThread, LineSelection } from '../components/comments/types';
 import * as api from '../lib/api';
 
 export function useCommentActions(sessionId: string | null, enabled: boolean) {
@@ -13,15 +13,26 @@ export function useCommentActions(sessionId: string | null, enabled: boolean) {
   const saveComment = useCallback(async (target: { id: string } | (LineSelection & { anchorContent?: string }), body: string, author: CommentAuthor) => {
     if (!enabled) return;
     if ('id' in target) {
-      const reply = await api.replyToThread(target.id, body, author);
+      const { threadVersion, ...reply } = await api.replyToThread(target.id, body, author);
+      // Address all must see the saved version before the next poll.
+      const queryKey = ['threads', sessionId];
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData<CommentThread[]>(queryKey, threads => threads?.map(thread => {
+        if (thread.id !== target.id || thread.comments.some(c => c.id === reply.id)) return thread;
+        return {
+          ...thread, version: threadVersion, updatedAt: reply.createdAt,
+          status: author.type === 'user' ? 'open' : thread.status,
+          comments: [...thread.comments, reply],
+        };
+      }));
       invalidateThreads();
-      return { id: target.id, version: reply.threadVersion };
+      return { id: target.id, version: threadVersion };
     }
     if (!sessionId) return;
     const thread = await api.createThread({ sessionId, ...target, body, author });
     invalidateThreads();
     return thread;
-  }, [enabled, sessionId, invalidateThreads]);
+  }, [enabled, sessionId, invalidateThreads, queryClient]);
 
   const addThread = useCallback((filePath: string, side: CommentSide, startLine: number, endLine: number, body: string, author: CommentAuthor, anchorContent?: string) => {
     void saveComment({ filePath, side, startLine, endLine, anchorContent }, body, author);
