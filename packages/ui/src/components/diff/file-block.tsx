@@ -1,5 +1,6 @@
+import { indexLines, needsBaseForRange, placeThreads } from '../../lib/comment-anchors';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { DiffHunk } from '@diffity/parser';
 import type { DiffFile, DiffLine as DiffLineType } from '@diffity/parser';
@@ -7,7 +8,7 @@ import type { SyntaxToken } from '../../lib/syntax-token';
 import type { HighlightedTokens } from '../../hooks/use-highlighter';
 import { useFileSyntax } from '../../hooks/use-file-syntax';
 import type { CommentSide, LineSelection } from '../comments/types';
-import { type ViewMode, getFilePath, buildChangeGroupPatch, extractLinesFromDiff, extractLinesFromExpandedLines } from '../../lib/diff-utils';
+import { type ViewMode, getFilePath, buildChangeGroupPatch } from '../../lib/diff-utils';
 import { revertHunk as apiRevertHunk } from '../../lib/api';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { computeGaps, createContextLines, getExpandRange, type ExpandableGap } from '../../lib/context-expansion';
@@ -87,7 +88,9 @@ export function FileBlock(props: FileBlockProps) {
 
   const filePath = getFilePath(file);
 
-  const [expansions, setExpansions] = useCommentDraftState(`context:${filePath}`, new Map<string, GapExpansion>());
+  const [expanded, setExpanded] = useCommentDraftState(`context:${filePath}`, { file, gaps: new Map<string, GapExpansion>() });
+  // Expanded context has line numbers from the patch it was opened on.
+  const expansions = useMemo(() => expanded.file === file ? expanded.gaps : new Map<string, GapExpansion>(), [expanded, file]);
   const [loadingDirection, setLoadingDirection] = useState<'up' | 'down' | 'all' | null>(null);
 
   const isNewFile = file.status === 'added';
@@ -105,72 +108,39 @@ export function FileBlock(props: FileBlockProps) {
     onRevert?.();
   }, [file, onRevert]);
 
-  const { addReply, resolveThread, unresolveThread, dismissThread, editComment, deleteComment, deleteThread } = commentActions;
-
-  const allExpandedLines = useMemo(() => {
-    const lines: DiffLineType[] = [];
-    for (const [, expansion] of expansions) {
-      lines.push(...expansion.linesFromTop, ...expansion.linesFromBottom);
-    }
-    return lines;
-  }, [expansions]);
-
-  const getOriginalCode = useCallback((side: CommentSide, startLine: number, endLine: number) => {
-    const fromHunks = extractLinesFromDiff(file.hunks, side, startLine, endLine);
-    if (fromHunks) {
-      return fromHunks;
-    }
-    return extractLinesFromExpandedLines(allExpandedLines, side, startLine, endLine);
-  }, [file.hunks, allExpandedLines]);
-
-  const addThread = useCallback((fp: string, side: CommentSide, startLine: number, endLine: number, body: string, author: import('../comments/types').CommentAuthor) => {
-    let anchorContent = extractLinesFromDiff(file.hunks, side, startLine, endLine);
-    if (!anchorContent) {
-      anchorContent = extractLinesFromExpandedLines(allExpandedLines, side, startLine, endLine);
-    }
-    rawAddThread(fp, side, startLine, endLine, body, author, anchorContent || undefined);
-  }, [rawAddThread, file.hunks, allExpandedLines]);
+  const { addReply, resolveThread, unresolveThread, editComment, deleteComment, deleteThread } = commentActions;
 
   const allFileThreads = useMemo(() => {
     return allThreads.filter(t => t.filePath === filePath && t.filePath !== GENERAL_THREAD_FILE_PATH);
   }, [allThreads, filePath]);
-  const { anchoredThreads: fileThreads, orphanedThreads } = useMemo(() => {
-    const diffLineNumbers = new Set<string>();
-    const addLines = (lines: DiffLineType[]) => {
-      for (const line of lines) {
-        if (line.oldLineNumber !== null) {
-          diffLineNumbers.add(`old:${line.oldLineNumber}`);
-        }
-        if (line.newLineNumber !== null) {
-          diffLineNumbers.add(`new:${line.newLineNumber}`);
-        }
-      }
-    };
-    for (const hunk of file.hunks) {
-      addLines(hunk.lines);
+
+  const selection = pendingSelection?.filePath === filePath ? pendingSelection : null;
+  const needsLines = allFileThreads.length > 0 || !!selection;
+  const visible = useMemo(() => {
+    if (!needsLines) return indexLines([], []);
+    return indexLines(file.hunks, [...expansions.values()].flatMap(gap => [...gap.linesFromTop, ...gap.linesFromBottom]));
+  }, [file.hunks, expansions, needsLines]);
+  const needsBase = !isNewFile && !file.isBinary && (
+    (selection && needsBaseForRange(visible, selection)) ||
+    allFileThreads.some(t => needsBaseForRange(visible, t))
+  );
+  const { data: baseLines, isFetching } = useQuery(fileContentOptions(fileContentPath, needsBase, baseRef, file.oldBlob));
+  const { anchored: fileThreads, orphaned: orphanedThreads, codeAt } = useMemo(() =>
+    placeThreads(file, allFileThreads, visible, baseLines), [file, allFileThreads, visible, baseLines]);
+  const getOriginalCode = useCallback((side: CommentSide, start: number, end: number) =>
+    codeAt(side, start, end) ?? '', [codeAt]);
+  const addThread = useCallback<typeof rawAddThread>((fp, side, start, end, body, author) => {
+    rawAddThread(fp, side, start, end, body, author, getOriginalCode(side, start, end));
+  }, [rawAddThread, getOriginalCode]);
+
+  const filePendingSelection = selection && codeAt(selection.side, selection.startLine, selection.endLine) !== null
+    ? selection : null;
+  useEffect(() => {
+    if (selection && !filePendingSelection && !isFetching) {
+      toast.error('Could not load the selected lines. Refresh the diff and try again.');
+      onPendingSelectionChange(null);
     }
-    addLines(allExpandedLines);
-
-    const anchored: typeof allFileThreads = [];
-    const orphaned: typeof allFileThreads = [];
-    for (const thread of allFileThreads) {
-      let isInDiff = false;
-      for (let line = thread.startLine; line <= thread.endLine; line++) {
-        if (diffLineNumbers.has(`${thread.side}:${line}`)) {
-          isInDiff = true;
-          break;
-        }
-      }
-
-      if (isInDiff) {
-        anchored.push(thread);
-      } else {
-        orphaned.push(thread);
-      }
-    }
-
-    return { anchoredThreads: anchored, orphanedThreads: orphaned };
-  }, [allFileThreads, file.hunks, allExpandedLines]);
+  }, [selection, filePendingSelection, isFetching, onPendingSelectionChange]);
 
   const handleSelectionComplete = useCallback((selection: LineSelection) => {
     if (!commentsEnabled) {
@@ -234,11 +204,11 @@ export function FileBlock(props: FileBlockProps) {
 
     try {
       const lines = await queryClient.ensureQueryData(
-        fileContentOptions(fileContentPath, true, baseRef)
+        fileContentOptions(fileContentPath, true, baseRef, file.oldBlob)
       );
 
-      setExpansions(prev => {
-        const next = new Map(prev);
+      setExpanded(prev => {
+        const next = new Map(prev.file === file ? prev.gaps : []);
         for (const gap of gapsToExpand) {
           const existing = next.get(gap.id) || { fromTop: 0, fromBottom: 0, linesFromTop: [], linesFromBottom: [] };
           const newOffset = gap.newStart - gap.oldStart;
@@ -272,14 +242,14 @@ export function FileBlock(props: FileBlockProps) {
           }
         }
 
-        return next;
+        return { file, gaps: next };
       });
     } catch {
-      toast.error('Failed to expand file context');
+      toast.error('Could not load file context. Refresh the diff and try again.');
     } finally {
       setLoadingDirection(null);
     }
-  }, [fileContentPath, queryClient, baseRef]);
+  }, [fileContentPath, queryClient, baseRef, file, setExpanded]);
 
   const getGapRemaining = useCallback((gap: ExpandableGap): { total: number; up: number; down: number } => {
     const expansion = expansions.get(gap.id);
@@ -325,11 +295,9 @@ export function FileBlock(props: FileBlockProps) {
   const bottomGap = gapMap.get('bottom');
   const bottomRemaining = bottomGap ? getGapRemaining(bottomGap).total : 0;
 
-  const filePendingSelection = pendingSelection && pendingSelection.filePath === filePath ? pendingSelection : null;
-
   const loadOldLines = useCallback(
-    () => queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef)),
-    [queryClient, fileContentPath, baseRef],
+    () => queryClient.ensureQueryData(fileContentOptions(fileContentPath, true, baseRef, file.oldBlob)),
+    [queryClient, fileContentPath, baseRef, file.oldBlob],
   );
 
   return (
@@ -357,9 +325,7 @@ export function FileBlock(props: FileBlockProps) {
         beforeRows={
           <OrphanedThreads
             threads={orphanedThreads}
-            onEditComment={editComment}
-            onDeleteComment={deleteComment}
-            onDeleteThread={deleteThread}
+            actions={commentActions}
           />
         }
         renderRows={(syntaxMap, highlightLine) => (

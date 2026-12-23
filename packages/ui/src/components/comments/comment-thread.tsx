@@ -8,7 +8,7 @@ import { ThreadBadge } from '../ui/thread-badge';
 import { ThreadCard } from './thread-card';
 
 interface CommentThreadProps {
-  thread: CommentThreadType;
+  thread: CommentThreadType & { localOnly?: boolean };
   onReply: (threadId: string, body: string, author: CommentAuthor) => void;
   onResolve: (threadId: string) => void;
   onUnresolve: (threadId: string) => void;
@@ -134,7 +134,7 @@ export function CommentThread(props: CommentThreadProps) {
           </>
         }
         headerRight={<>
-          <PostLocalComment thread={thread} />
+          {!thread.localOnly && <PostLocalComment thread={thread} />}
           <button
             onClick={() => setIsCollapsed(true)}
             className='text-[11px] text-text-muted hover:text-text-secondary transition-colors cursor-pointer ml-2'

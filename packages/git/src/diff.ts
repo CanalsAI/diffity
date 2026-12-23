@@ -244,6 +244,8 @@ export function normalizeRef(ref: string): string {
 export const WORKING_TREE_REFS = new Set(['work', '.', 'staged', 'unstaged']);
 
 export function resolveBaseRef(ref: string): string {
+  // :path reads the index, the base for unstaged changes.
+  if (ref === 'unstaged') return '';
   if (WORKING_TREE_REFS.has(ref)) {
     return 'HEAD';
   }
@@ -265,14 +267,20 @@ export function resolveBaseRef(ref: string): string {
   return getMergeBase(ref, 'HEAD');
 }
 
-export function getFileContent(path: string, ref = 'HEAD'): string {
-  return exec(`git show ${ref}:${path}`);
+export function getFileContent(path: string, ref = 'HEAD', expectedBlob?: string): string {
+  // Read the ID and content together. The index or HEAD can change after the diff loads.
+  const result = execFileSync('git', ['cat-file', '--batch', '-z'], {
+    input: `${ref}:${path}\0`, encoding: 'utf8', stdio: 'pipe',
+  });
+  const header = /^([a-f0-9]+) blob \d+\n/.exec(result);
+  if (!header || (expectedBlob && !header[1].startsWith(expectedBlob))) throw new Error('Diff base unavailable');
+  // Git appends a newline after the blob. Remove it and at most one file terminator.
+  return result.slice(header[0].length, -1).replace(/\n$/, '');
 }
 
 export function getFileLineCount(path: string, ref = 'HEAD'): number | null {
   try {
-    const content = exec(`git show ${ref}:${path}`);
-    return content.split('\n').length;
+    return getFileContent(path, ref).split('\n').length;
   } catch {
     return null;
   }

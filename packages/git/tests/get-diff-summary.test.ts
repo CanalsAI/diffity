@@ -28,6 +28,35 @@ afterEach(() => {
   rmSync(repo, { recursive: true, force: true });
 });
 
+it('preserves blank lines and indentation when reading a diff base', async () => {
+  const { getFileContent, getFileLineCount } = await import('../src/diff.js');
+  writeFileSync('test file.ts', '\n  start  \nend\n\n');
+  git('add', 'test file.ts');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'add file');
+
+  expect(getFileContent('test file.ts')).toBe('\n  start  \nend\n');
+  expect(getFileLineCount('test file.ts')).toBe(4);
+});
+
+it('uses the staged version to locate comments on unstaged changes', async () => {
+  const { getFileContent, resolveBaseRef } = await import('../src/diff.js');
+  git('add', '.');
+  writeFileSync('[item].txt', 'another edit\n');
+
+  expect(getFileContent('[item].txt', resolveBaseRef('unstaged'))).toBe('after');
+});
+
+it('rejects context from a newer index even if the unstaged line count stays the same', async () => {
+  const { getFileContent } = await import('../src/diff.js');
+  const blob = execFileSync('git', ['rev-parse', '--short', ':[item].txt'], { encoding: 'utf8' }).trim();
+  expect(getFileContent('[item].txt', '', blob)).toBe('before');
+
+  git('add', '.');
+  writeFileSync('[item].txt', 'another edit\n');
+
+  expect(() => getFileContent('[item].txt', '', blob)).toThrow('Diff base unavailable');
+});
+
 it('includes literal tracked paths and untracked files at the file limit', () => {
   writeFileSync('new.txt', 'new\n');
 

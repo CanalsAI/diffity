@@ -2,6 +2,7 @@ import { ViewModeToggle, BranchBadge, DiffSummaryStats } from './toolbar-control
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchReviewCommentCount, type GitHubDetails } from '../../lib/api';
 import { useState, useCallback } from 'react';
+import { matchingPatchLines } from '../../lib/comment-anchors';
 import type { ParsedDiff } from '@diffity/parser';
 import { getFilePath, isWorkingTreeRef } from '../../lib/diff-utils';
 import { EyeIcon } from '../icons/eye-icon';
@@ -53,28 +54,8 @@ interface ToolbarProps {
   onSearchPrev: () => void;
 }
 
-function extractCodeContext(diff: ParsedDiff | undefined, filePath: string, side: 'old' | 'new', startLine: number, endLine: number): string[] {
-  if (!diff) {
-    return [];
-  }
-
-  const file = diff.files.find(f => getFilePath(f) === filePath);
-  if (!file) {
-    return [];
-  }
-
-  const lines: string[] = [];
-  for (const hunk of file.hunks) {
-    for (const line of hunk.lines) {
-      const lineNum = side === 'old' ? line.oldLineNumber : line.newLineNumber;
-      if (lineNum !== null && lineNum >= startLine && lineNum <= endLine) {
-        const prefix = line.type === 'add' ? '+' : line.type === 'delete' ? '-' : ' ';
-        lines.push(`${prefix} ${line.content}`);
-      }
-    }
-  }
-
-  return lines;
+function matchingLines(diff: ParsedDiff | undefined, thread: CommentThread) {
+  return matchingPatchLines(diff?.files.find(f => getFilePath(f) === thread.filePath), thread);
 }
 
 function formatThreadsForCopy(threads: CommentThread[], diff?: ParsedDiff, diffRef?: string): string {
@@ -101,10 +82,15 @@ function formatThreadsForCopy(threads: CommentThread[], diff?: ParsedDiff, diffR
       parts.push(`## ${thread.filePath}:${lineRange} (${sideDesc})`);
     }
 
-    const codeLines = extractCodeContext(diff, thread.filePath, thread.side, thread.startLine, thread.endLine);
-    if (codeLines.length > 0) {
+    const codeLines = matchingLines(diff, thread);
+    if (!codeLines && thread.anchorContent != null) {
+      parts.push('Original selection', '```', thread.anchorContent, '```');
+    } else if (codeLines?.length) {
       parts.push('```diff');
-      parts.push(...codeLines);
+      for (const line of codeLines) {
+        const prefix = line.type === 'add' ? '+' : line.type === 'delete' ? '-' : ' ';
+        parts.push(`${prefix} ${line.content}`);
+      }
       parts.push('```');
     }
 
@@ -256,6 +242,7 @@ export function Toolbar(props: ToolbarProps) {
       {showGitHub && githubDetails && (
         <GitHubDialog
           details={githubDetails}
+          matchesDiff={thread => matchingLines(diff, thread) !== null}
           commentCount={commentCount.isError ? undefined : commentCount.data}
           countFailed={commentCount.isError}
           onPushed={refreshCommentCount}

@@ -264,6 +264,7 @@ export function renderSplitRows(
             startLine={props.pendingSelection.startLine}
             endLine={props.pendingSelection.endLine}
             focusRequest={props.pendingSelection}
+            originalCode={props.getOriginalCode?.(props.pendingSelection.side, props.pendingSelection.startLine, props.pendingSelection.endLine)}
             currentAuthor={props.currentAuthor}
             onSubmit={props.onAddThread}
             onCancel={props.onCancelPending}

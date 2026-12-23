@@ -44,7 +44,8 @@ export function renderLineWithComments(
   props: LineRenderProps,
 ): React.ReactNode[] {
   const side: CommentSide = line.type === 'delete' ? 'old' : 'new';
-  const activeLine = side === 'old' ? line.oldLineNumber : line.newLineNumber;
+  const numberOn = (side: CommentSide) => side === 'old' ? line.oldLineNumber : line.newLineNumber;
+  const activeLine = numberOn(side);
   const num = activeLine;
   const key = num !== null ? `${expanded ? 'exp-' : ''}${line.type}-${num}` : `line-${index}`;
   const syntaxKey = num !== null ? `${line.type}-${num}` : '';
@@ -66,7 +67,7 @@ export function renderLineWithComments(
   );
 
   if (activeLine !== null && props.threads) {
-    const lineThreads = props.threads.filter(t => t.endLine === activeLine && t.side === side);
+    const lineThreads = props.threads.filter(t => t.endLine === numberOn(t.side));
     for (const thread of lineThreads) {
       result.push(
         <CommentThread
@@ -86,7 +87,7 @@ export function renderLineWithComments(
     }
   }
 
-  if (activeLine !== null && props.pendingSelection && props.pendingSelection.endLine === activeLine && props.pendingSelection.side === side && props.filePath && props.currentAuthor && props.onAddThread && props.onCancelPending) {
+  if (props.pendingSelection && props.pendingSelection.endLine === numberOn(props.pendingSelection.side) && props.filePath && props.currentAuthor && props.onAddThread && props.onCancelPending) {
     result.push(
       <CommentFormRow
         key="pending-comment"
@@ -96,6 +97,7 @@ export function renderLineWithComments(
         startLine={props.pendingSelection.startLine}
         endLine={props.pendingSelection.endLine}
         focusRequest={props.pendingSelection}
+        originalCode={props.getOriginalCode?.(props.pendingSelection.side, props.pendingSelection.startLine, props.pendingSelection.endLine)}
         currentAuthor={props.currentAuthor}
         onSubmit={props.onAddThread}
         onCancel={props.onCancelPending}

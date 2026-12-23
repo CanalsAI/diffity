@@ -167,7 +167,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   }
 
   function parseReviewDiff(patch: string, baseRef: string) {
-    const diff = enrichWithLineCounts(parseDiff(patch), baseRef);
+    const diff = enrichWithLineCounts(parseDiff(patch, { includeBlobIds: true }), baseRef);
     const files = [...diff.files].sort((a, b) => {
       const left = filePathForFile(a);
       const right = filePathForFile(b);
@@ -419,7 +419,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           const ref = url.searchParams.get('ref') || undefined;
           const baseRef = ref ? resolveBaseRef(ref) : 'HEAD';
           try {
-            const content = getFileContent(filePath, baseRef);
+            const content = getFileContent(filePath, baseRef, url.searchParams.get('blob') ?? undefined);
             sendJson(res, { path: filePath, content: content.split('\n') });
           } catch {
             sendError(res, 404, `File not found: ${filePath}`);

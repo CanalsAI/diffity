@@ -21,21 +21,26 @@ export function oldLinesFromHunks(hunks: DiffHunk[]) {
   return hunks.flatMap(hunk => hunk.lines.filter(line => line.type !== 'add').map(line => line.content));
 }
 
-// For a PR preview with only the new blob, keep its unchanged gaps and
-// substitute the old side of each hunk. Never mutate the cached blob.
-export function restoreOldLines(hunks: DiffHunk[], newLines: string[]) {
+// Keep unchanged gaps and substitute the other side of each hunk.
+export function applyHunks(hunks: DiffHunk[], lines: string[], from: 'old' | 'new') {
   const result: string[] = [];
   let cursor = 0;
+  const inserted = from === 'old' ? 'add' : 'delete';
+  const removed = from === 'old' ? 'delete' : 'add';
   for (const hunk of hunks) {
-    const start = hunk.newCount === 0 ? hunk.newStart : hunk.newStart - 1;
-    if (start < cursor || start > newLines.length) return null;
-    while (cursor < start) result.push(newLines[cursor++]);
+    const start = from === 'old' ? firstOldLine(hunk) - 1 : hunk.newCount === 0 ? hunk.newStart : hunk.newStart - 1;
+    if (start < cursor || start > lines.length) return null;
+    while (cursor < start) result.push(lines[cursor++]);
     for (const line of hunk.lines) {
-      if (line.type !== 'delete' && newLines[cursor++] !== line.content) return null;
-      if (line.type !== 'add') result.push(line.content);
+      if (line.type !== inserted && lines[cursor++] !== line.content) return null;
+      if (line.type !== removed) result.push(line.content);
     }
   }
-  return result.concat(newLines.slice(cursor));
+  return result.concat(lines.slice(cursor));
+}
+
+export function restoreOldLines(hunks: DiffHunk[], newLines: string[]) {
+  return applyHunks(hunks, newLines, 'new');
 }
 
 // Splits the file into the hunks and the unchanged gaps between them, plus the

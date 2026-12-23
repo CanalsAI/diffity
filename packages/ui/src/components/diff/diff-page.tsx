@@ -30,7 +30,8 @@ import { buildFirstOpenThreadByFile, buildThreadCountsByFile, getFilesCommentedS
 import { saveViewMode } from '../../lib/view-mode';
 import { fetchDiff, fetchDiffSummary, fetchRepoInfo, fetchViewedFiles, fetchGitHubDetails, markFileViewed, unmarkFileViewed, type GitHubDetails, type ReviewDiff } from '../../lib/api';
 import type { LineSelection } from '../comments/types';
-import { isThreadResolved } from '../comments/types';
+import { OrphanedThreads } from '../comments/orphaned-threads';
+import { GENERAL_THREAD_FILE_PATH, isThreadResolved } from '../comments/types';
 
 const RESUME_POSITION_TIMEOUT_MS = 1500;
 
@@ -97,6 +98,13 @@ export function DiffPage() {
   const threads = reviewsEnabled && serverThreads ? serverThreads : [];
   const commentActions = useCommentActions(sessionId, reviewsEnabled);
   const commentCountsByFile = useMemo(() => buildThreadCountsByFile(threads), [threads]);
+
+  const missingFiles = useRef<HTMLDivElement>(null);
+  const missingThreads = useMemo(() => {
+    if (!threads.length || !diff) return [];
+    const paths = new Set(diff.files.map(getFilePath));
+    return threads.filter(t => t.filePath !== GENERAL_THREAD_FILE_PATH && !paths.has(t.filePath));
+  }, [diff, threads]);
 
   const firstOpenThreadByFile = useMemo(() => {
     const fileOrder = diff?.files.map(file => getFilePath(file)) ?? [];
@@ -203,6 +211,8 @@ export function DiffPage() {
   }
 
   async function resumeReview() {
+    // Keep the draft on the exact patch the user selected until they finish it.
+    if (pendingSelection) return true;
     if (resumingReview.current || changingDiff || !positionKey || !info || !rawDiff) return false;
     resumingReview.current = true;
     const saved = hiddenFile.current;
@@ -244,6 +254,7 @@ export function DiffPage() {
 
   const handleWhitespaceChange = useCallback(async (hide: boolean) => {
     if (changingDiff || hide === hideWhitespace) return;
+    if (pendingSelection) return toast.error('Finish or cancel your comment before changing the diff.');
     setPendingWhitespace(hide);
     try {
       await refreshRepoInfo();
@@ -257,7 +268,7 @@ export function DiffPage() {
       setPendingWhitespace(null);
       toast.error('Failed to refresh diff');
     }
-  }, [changingDiff, hideWhitespace, queryClient, refParam, refreshRepoInfo]);
+  }, [changingDiff, pendingSelection, hideWhitespace, queryClient, refParam, refreshRepoInfo]);
 
   const handleRevert = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['diff'] });
@@ -266,6 +277,7 @@ export function DiffPage() {
 
   const handleRefreshDiff = useCallback(async () => {
     if (changingDiff) return;
+    if (pendingSelection) return toast.error('Finish or cancel your comment before refreshing.');
     setRefreshingDiff(true);
     try {
       await refreshDiffWithGate(refParam, async () => {
@@ -285,9 +297,17 @@ export function DiffPage() {
     } finally {
       setRefreshingDiff(false);
     }
-  }, [changingDiff, queryClient, refParam, refreshRepoInfo, resetStaleness]);
+  }, [changingDiff, pendingSelection, queryClient, refParam, refreshRepoInfo, resetStaleness]);
 
   const handleScrollToThread = useCallback((threadId: string, filePath: string) => {
+    const id = CSS.escape(threadId);
+    if (missingThreads.some(t => t.id === threadId)) {
+      missingFiles.current?.querySelector<HTMLButtonElement>(`[data-collapsed-threads~="${id}"]`)?.click();
+      requestAnimationFrame(() => {
+        missingFiles.current?.querySelector(`[data-thread-id="${id}"]`)?.scrollIntoView({ block: 'center' });
+      });
+      return;
+    }
     setActiveFile(filePath);
     setCollapsedFiles((prev) => {
       if (!prev.has(filePath)) {
@@ -298,7 +318,7 @@ export function DiffPage() {
       return next;
     });
     diffViewRef.current?.scrollToThread(threadId, filePath);
-  }, []);
+  }, [missingThreads]);
 
   const handleSidebarCommentedFileClick = useCallback((path: string) => {
     const threadId = firstOpenThreadByFile.get(path);
@@ -358,6 +378,9 @@ export function DiffPage() {
         onSearchPrev={search.goToPrevMatch}
       />
       {isStale && <StaleDiffBanner onRefresh={handleRefreshDiff} />}
+      {missingThreads.length > 0 && <div ref={missingFiles} className="max-h-[35vh] overflow-y-auto">
+        <OrphanedThreads threads={missingThreads} actions={commentActions} showPath />
+      </div>}
       <div className="flex flex-1 overflow-hidden">
         {diff.files.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2">
@@ -384,10 +407,10 @@ export function DiffPage() {
               <FileBlock
                 {...props}
                 baseRef={refParam}
-                canRevert={canRevert}
+                canRevert={canRevert && !pendingSelection}
                 onRevert={handleRevert}
                 threads={threads}
-                commentsEnabled={reviewsEnabled}
+                commentsEnabled={reviewsEnabled && !changingDiff}
                 commentActions={commentActions}
                 onAddThread={handleAddThread}
                 pendingSelection={pendingSelection}
