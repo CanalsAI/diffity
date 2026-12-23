@@ -81,6 +81,31 @@ function PrivateReceipt({ note, answer, earlier, onReply }: { note: Receipt; ans
   </div>;
 }
 
+function RetryFollowUp({ request }: { request: string }) {
+  const review = useContext(ReviewContext)!;
+  const stale = useContext(ReviewStale);
+  const client = useQueryClient();
+  const url = answersUrl(review);
+  const retry = useMutation({
+    mutationKey: ['retry-follow-up', request], retry: false,
+    mutationFn: async () => {
+      // The original delivery may have succeeded since the last poll.
+      const answers = await apiFetch<Answer[]>(url);
+      if (!answers.some(a => a.followUps?.at(-1) === request) ||
+          !answers.some(a => a.request === request && !a.confirmed)) return;
+      await sendAgent(review, '', request);
+      await privateAction(review, { delivered: request });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: [url] }),
+  });
+  return <div className="flex items-center gap-2 text-xs">
+    <button className={secondary} disabled={!!stale || retry.isPending} onClick={() => retry.mutate()}>
+      {retry.isPending ? 'Sending…' : 'Retry delivery'}
+    </button>
+    {retry.error && <span role="alert" className="text-deleted">{retry.error.message}</span>}
+  </div>;
+}
+
 export function PrivateConversation(props:
   | { lines: Lines; note: Receipt; replies?: Receipt[]; onReply: (reply: Receipt) => void }
   | { thread: PublishedThread; answer: Answer; note?: Receipt; earlier: boolean }
@@ -112,6 +137,8 @@ export function PrivateConversation(props:
           onReply={turn === latest ? open : undefined} />
       : turn.answer?.summary && <PrivateAnswer key={turn.answer.request} summary={turn.answer.summary}
           earlier={earlier} onReply={turn === latest ? open : undefined} />)}
+    {'thread' in props && !earlier && reviewDraftsEnabled() && latest.answer && !latest.answer.confirmed &&
+      <RetryFollowUp request={latest.answer.request} />}
     {editing && <PrActions followUpTo={id} textareaRef={editor} {...('thread' in props
       ? { threadReply: { replyTo: latest.answer!.request, thread: { ...props.thread, version: conversationVersion(props.thread) } } }
       : { lines: { ...props.lines, conversation } })}
@@ -306,6 +333,11 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     </fieldset>;
   }
   return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
+    {thread && previous?.earlier?.length && <details className="space-y-2">
+      <summary className="cursor-pointer text-xs text-text-secondary">Earlier private conversations ({previous.earlier.length})</summary>
+      {previous.earlier.map(answer => <PrivateConversation key={answer.request} thread={thread}
+        answer={answer} note={savedReceipt(answer)} earlier />)}
+    </details>}
     {thread && previous?.summary
       ? <PrivateConversation key={previous.request} thread={thread} answer={previous} note={sent} earlier={!answer} />
       : sent && thread && <PrivateReceipt note={sent} answer={previous} earlier={!answer} />}

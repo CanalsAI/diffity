@@ -71,9 +71,13 @@ export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<st
 
 type AgentResult = { request: string; thread: string; summary: string | null };
 
-export function completedReviewRequests(answers: AgentResult[]) {
-  // Private questions use their request ID as the thread.
-  const completed = new Set(answers.filter(a => a.thread !== a.request).map(a => a.request));
+export function completedReviewRequests(answers: (AgentResult & { followUps?: string[] })[]) {
+  // Thread follow-ups may resolve feedback on GitHub. Line questions stay private.
+  const completed = new Set<string>();
+  for (const answer of answers) {
+    if (answer.thread !== answer.request) completed.add(answer.request);
+    for (const id of answer.followUps ?? []) completed.add(id);
+  }
   for (const answer of answers) {
     if (answer.summary === null) completed.delete(answer.request);
   }

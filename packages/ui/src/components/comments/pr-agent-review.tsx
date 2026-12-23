@@ -18,6 +18,7 @@ export interface Answer {
   created?: number;
   selection?: Lines;
   followUps?: string[];
+  earlier?: Answer[];
 }
 
 type StaleReason = 'refreshing' | 'revision' | 'failed' | null;

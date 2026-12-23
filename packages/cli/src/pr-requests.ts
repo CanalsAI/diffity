@@ -116,6 +116,7 @@ interface Answer {
   created: number;
   selection?: RequestBody['selection'];
   followUps?: string[];
+  earlier?: Answer[];
 }
 
 const visible = `pr = @pr AND (summary IS NOT NULL OR created >= unixepoch('now', '-1 day'))`;
@@ -140,17 +141,26 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     ORDER BY rowid DESC`)
     .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; parent: string | null; url: string | null })[];
   const answers = new Map<string, Answer>();
+  // Bulk requests share an ID across threads. Group each private exchange by both ID and URL.
+  const roots = new Map<string, Answer>();
   for (const { anchor, parent, url, ...row } of rows) {
     if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
+    if (row.thread !== row.request) roots.set(row.request + row.thread, row);
     const latest = answers.get(row.thread);
-    // A late answer to an earlier attempt still applies to the same conversation.
-    if (!latest || (row.version === latest.version && !latest.summary && row.summary)) answers.set(row.thread, row);
+    if (!latest) answers.set(row.thread, row);
+    else if (row.summary && row.version === latest.version && !latest.summary) {
+      // A late answer to an earlier attempt still applies to the same conversation.
+      row.earlier = latest.earlier;
+      answers.set(row.thread, row);
+    } else if (row.summary && row.version !== latest.version) {
+      row.suggestion = null;
+      (latest.earlier ??= []).push(row);
+    }
   }
-  // A bulk request covers several threads, so match both the URL and the request.
   for (const { request, parent, url } of rows.reverse()) {
     if (!parent || !url) continue;
-    const root = answers.get(url);
-    if (root?.request === parent) (root.followUps ??= []).push(request);
+    const root = roots.get(parent + url);
+    if (root) (root.followUps ??= []).push(request);
   }
   return [...answers.values()];
 }
