@@ -1,7 +1,7 @@
-import { AgentReview } from '../components/comments/pr-agent-review';
+import { AgentReview, AgentAnswers, type Answer } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
-import { PrActions, LineConversation, ReviewContext, type Receipt } from '../components/comments/pr-actions';
+import { PrActions, PrivateConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -64,7 +64,30 @@ function BackToCheckout() {
 type Selection = { header: string; side: CommentSide; from: number; to: number; dragging: boolean };
 type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt; replies?: Receipt[] };
 
+function privateConversations(answers?: Map<string, Answer>) {
+  const byFile = new Map<string, LineReceipt[]>();
+  const roots = new Map<string, LineReceipt>();
+  for (const answer of Array.from(answers?.values() ?? []).reverse()) {
+    const anchor = answer.selection;
+    if (!anchor) continue;
+    const note = savedReceipt(answer);
+    if (!note) continue;
+    const parent = anchor.replyTo && roots.get(anchor.replyTo);
+    if (parent) {
+      (parent.replies ??= []).push(note);
+    } else {
+      const entry = { anchor, note };
+      roots.set(note.id, entry);
+      const notes = byFile.get(anchor.path) ?? [];
+      notes.push(entry);
+      byFile.set(anchor.path, notes);
+    }
+  }
+  return byFile;
+}
+
 function FileDiff(props: FileFrameProps & {
+  saved?: LineReceipt[];
   prUrl: string;
   inline: Map<Line, PublishedThread[]>;
   fileThreads?: PublishedThread[];
@@ -87,12 +110,33 @@ function FileDiff(props: FileFrameProps & {
   const notesKey = ['pr-line-notes', review.url, review.revision, path];
   const storageKey = JSON.stringify(notesKey);
   // A file can unmount and remount while its agent request is in flight.
-  const { data: notes = [] } = useQuery<LineReceipt[]>({
+  const { data: localNotes = [] } = useQuery<LineReceipt[]>({
     queryKey: notesKey, queryFn: skipToken,
     initialData: () => {
       try { return JSON.parse(sessionStorage.getItem(storageKey) ?? '[]') as LineReceipt[]; } catch { return []; }
     },
   });
+  // Keep receipts from older workspaces and sends that have not appeared in the answers query yet.
+  const notes = useMemo(() => {
+    const merged = new Map(localNotes.map(item => [item.note.id, item]));
+    for (const item of props.saved ?? []) {
+      const local = merged.get(item.note.id);
+      const replies = new Map(item.replies?.map(reply => [reply.id, reply]));
+      for (const reply of local?.replies ?? []) replies.set(reply.id, reply);
+      merged.set(item.note.id, { ...item, note: local?.note ?? item.note, replies: [...replies.values()] });
+    }
+    return [...merged.values()];
+  }, [props.saved, localNotes]);
+  const notesByLine = useMemo(() => {
+    const index = { old: new Map<number, LineReceipt[]>(), new: new Map<number, LineReceipt[]>() };
+    for (const item of notes) {
+      const { side, end } = item.anchor;
+      const group = index[side].get(end) ?? [];
+      group.push(item);
+      index[side].set(end, group);
+    }
+    return index;
+  }, [notes]);
   const selectionKey = storageKey + ':selection';
   const [selected, select] = useCommentDraftState<Selection | null>(selectionKey, null);
   const drafts = useContext(CommentDraftContext);
@@ -132,9 +176,11 @@ function FileDiff(props: FileFrameProps & {
       const compose = selection && !selection.dragging && selection.header === hunk.header &&
         lineNumber(line, selection.side) === Math.max(selection.from, selection.to);
       const anchor = compose ? selectedLines(file, hunk, selection.side, selection.from, selection.to) : null;
-      const receipts = notes.filter(({anchor}) => lineNumber(line, anchor.side) === anchor.end);
+      const left = line.oldLineNumber == null ? undefined : notesByLine.old.get(line.oldLineNumber);
+      const right = line.newLineNumber == null ? undefined : notesByLine.new.get(line.newLineNumber);
+      const receipts = left && right ? left.concat(right) : left ?? right;
       const threads = inline.get(line);
-      if (!anchor && !receipts.length && !threads) return null;
+      if (!anchor && !receipts?.length && !threads) return null;
       return <Fragment key={line.oldLineNumber + ':' + line.newLineNumber}>{threads?.map(thread => {
         const split = mode === 'split';
         const background = getLineBg(line.type);
@@ -147,11 +193,11 @@ function FileDiff(props: FileFrameProps & {
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
       })}
-        {receipts.map(({note, replies, anchor}) => (
+        {receipts?.map(({note, replies, anchor}) => (
           <CommentRow key={note.id} side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
-            <LineConversation note={note} replies={replies} lines={anchor} onReply={reply =>
-              updateNotes(items => items.map(item => item.note.id === note.id
-                ? { ...item, replies: [...(item.replies ?? []), reply] } : item))} />
+            <div id={'private-' + note.id}><PrivateConversation note={note} replies={replies} lines={anchor} onReply={reply =>
+              updateNotes(items => [...items.filter(item => item.note.id !== note.id),
+                { anchor, note, replies: [...(replies ?? []), reply] }])} /></div>
           </CommentRow>
         ))}
         {anchor && <CommentRow side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
@@ -174,6 +220,13 @@ function FileDiff(props: FileFrameProps & {
   }
   return (
     <FileFrame {...props} loadOldLines={loadOldLines}
+      threadBadge={notes.length > 0 && (
+        <button className="shrink-0 text-xs text-accent hover:underline" onClick={() => {
+          if (props.collapsed) props.onToggleCollapse(path);
+          if (!props.largeDiffExpanded) props.onExpandLargeDiff(path);
+          requestAnimationFrame(() => document.getElementById('private-' + notes[0].note.id)?.scrollIntoView({ block: 'center' }));
+        }}>{notes.length} private {notes.length === 1 ? 'conversation' : 'conversations'}</button>
+      )}
       beforeRows={fileThreads && (
         <div className="border-t border-border px-3 py-2 [&>article]:max-w-3xl">
           {fileThreads.map(thread => <Thread key={thread.url} thread={thread} />)}
@@ -211,7 +264,8 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
       key.startsWith('change:') || key.startsWith('suggestion:'))) return true;
     // A new reply can invalidate an edited suggestion even when the code is identical.
     return review.threads.some(thread => {
-      const editing = drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
+      const editing = [...drafts.keys()].some(key => key.startsWith('follow-up:' + thread.url + ':') && key.endsWith(':draft')) ||
+        drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
       if (!editing && !drafts.has('thread:' + thread.url + ':draft') && !drafts.has('quote:' + thread.url)) return false;
       const updated = next.threads.find(t => t.url === thread.url);
       if (!updated || (updated.isOutdated && updated.isResolved)) return true;
@@ -253,6 +307,8 @@ function ReviewDiff({ review, viewport, banner }: {
   }, [review.patch, revision]);
   const { files } = diff;
   const { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
+  const answers = useContext(AgentAnswers);
+  const privateNotes = useMemo(() => privateConversations(answers), [answers]);
   const [openedConversation, setOpenedConversation] = useState(false);
   const [openedEarlier, setOpenedEarlier] = useState(false);
   const conversationCount = conversation.length + earlier.length;
@@ -335,7 +391,7 @@ function ReviewDiff({ review, viewport, banner }: {
           positionKey={'diffity-position:pr:' + review.url}
           renderFile={props => {
             const path = getFilePath(props.file);
-            return <FileDiff {...props} prUrl={review.url} inline={inline} fileThreads={fileThreads.get(path)}
+            return <FileDiff {...props} prUrl={review.url} saved={privateNotes.get(path)} inline={inline} fileThreads={fileThreads.get(path)}
               forceRenderLargeDiff={props.forceRenderLargeDiff || openInlineFiles.has(path)} />;
           }}
         />

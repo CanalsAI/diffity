@@ -1,9 +1,9 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useRef, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
-import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines, type ThreadFollowUp } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
@@ -46,43 +46,100 @@ function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier
 
 const waitingForReply = <AgentProgress />;
 
-function PrivateReceipt({ note, answer, onReply }: { note: Receipt; answer?: Answer; onReply?: () => void }) {
+export function savedReceipt(answer: Answer): Receipt | undefined {
+  if (!answer.instructions || !answer.created) return;
+  return {
+    id: answer.request, author: DEFAULT_AUTHOR, body: answer.instructions,
+    createdAt: new Date(answer.created * 1000).toISOString(),
+    status: answer.confirmed ? 'sent' : 'unconfirmed',
+  };
+}
+
+function PrivateReceipt({ note, answer, earlier, onReply }: { note: Receipt; answer?: Answer; earlier?: boolean; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   let label: React.ReactNode = note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
-  if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
+  if (uncertain) label = earlier
+    ? 'Delivery unconfirmed. This thread changed, so retry is unavailable. Check the agent before sending a new request.'
+    : 'Delivery unconfirmed. Check the agent before sending again.';
   else if (answer?.confirmed && answer.summary === null) {
     label = <AgentProgress queued={note.status === 'queued'} />;
   }
   return <div role="status" className="rounded-lg bg-bg-tertiary">
     <CommentBubble comment={note} />
     {answer?.summary ? <div className="px-1.5 pt-1 pb-1.5">
-      <PrivateAnswer summary={answer.summary} onReply={onReply} />
+      <PrivateAnswer summary={answer.summary} earlier={earlier} onReply={onReply} />
     </div> : <p role={uncertain ? 'alert' : undefined} className="flex items-center gap-2 px-4 pb-2 text-xs text-text-secondary">{label} <OpenAgent /></p>}
   </div>;
 }
 
-export function LineConversation({ note, replies = [], lines, onReply }: {
-  note: Receipt; replies?: Receipt[]; lines: Lines; onReply: (reply: Receipt) => void;
-}) {
-  const answers = useContext(AgentAnswers);
-  const [replyTo, setReplyTo] = useCommentDraftState<string | null>('follow-up:' + note.id + ':open', null);
-  const latest = replies.at(-1) ?? note;
-  const turns = [note, ...replies];
-  const conversation = turns.flatMap(turn => {
-    const answer = answers?.get(turn.id)?.summary;
-    return answer ? [{ question: turn.body, answer }] : [];
+function RetryFollowUp({ request }: { request: string }) {
+  const review = useContext(ReviewContext)!;
+  const stale = useContext(ReviewStale);
+  const client = useQueryClient();
+  const url = answersUrl(review);
+  const retry = useMutation({
+    mutationKey: ['retry-follow-up', request], retry: false,
+    mutationFn: async () => {
+      // The original delivery may have succeeded since the last poll.
+      const answers = await apiFetch<Answer[]>(url);
+      if (!answers.some(a => a.followUps?.at(-1) === request) ||
+          !answers.some(a => a.request === request && !a.confirmed)) return;
+      await sendAgent(review, '', request);
+      await privateAction(review, { delivered: request });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: [url] }),
   });
-  const ready = reviewDraftsEnabled() && conversation.length === turns.length;
-  return <div className="space-y-2">
-    {turns.map(turn => <PrivateReceipt key={turn.id} note={turn} answer={answers?.get(turn.id)}
-      onReply={ready && turn === latest && replyTo !== latest.id ? () => setReplyTo(latest.id) : undefined} />)}
-    {ready && replyTo === latest.id && <PrActions lines={{ ...lines, conversation }} followUpTo={note.id}
-      onCancel={() => setReplyTo(null)} onSent={reply => { onReply(reply); setReplyTo(null); }} />}
+  return <div className="flex items-center gap-2 text-xs">
+    <button className={secondary} disabled={!!stale || retry.isPending} onClick={() => retry.mutate()}>
+      {retry.isPending ? 'Sending…' : 'Retry delivery'}
+    </button>
+    {retry.error && <span role="alert" className="text-deleted">{retry.error.message}</span>}
   </div>;
 }
 
-export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQuote, onSent, onCancel }: {
+export function PrivateConversation(props:
+  | { lines: Lines; note: Receipt; replies?: Receipt[]; onReply: (reply: Receipt) => void }
+  | { thread: PublishedThread; answer: Answer; note?: Receipt; earlier: boolean }
+) {
+  const answers = useContext(AgentAnswers);
+  const root = 'thread' in props ? props.answer : answers?.get(props.note.id);
+  const earlier = 'thread' in props && props.earlier;
+  const id = 'thread' in props ? props.thread.url + ':' + props.answer.request : props.note.id;
+  const [replyTo, setReplyTo] = useCommentDraftState<string | null>('follow-up:' + id + ':open', null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const turns = [{ note: props.note, answer: root }];
+  if ('thread' in props) {
+    for (const request of root?.followUps ?? []) {
+      const answer = answers?.get(request);
+      if (answer) turns.push({ note: savedReceipt(answer), answer });
+    }
+  } else {
+    for (const note of props.replies ?? []) turns.push({ note, answer: answers?.get(note.id) });
+  }
+  const latest = turns.at(-1)!;
+  const conversation = turns.flatMap(({ note, answer }) =>
+    answer?.summary ? [{ question: note?.body ?? defaultRequest, answer: answer.summary }] : []);
+  const ready = !earlier && reviewDraftsEnabled() && conversation.length === turns.length;
+  const editing = ready && replyTo === latest.answer?.request;
+  const open = ready && !editing ? () => setReplyTo(latest.answer!.request) : undefined;
+  return <div className="space-y-2">
+    {turns.map(turn => turn.note
+      ? <PrivateReceipt key={turn.note.id} note={turn.note} answer={turn.answer} earlier={earlier}
+          onReply={turn === latest ? open : undefined} />
+      : turn.answer?.summary && <PrivateAnswer key={turn.answer.request} summary={turn.answer.summary}
+          earlier={earlier} onReply={turn === latest ? open : undefined} />)}
+    {'thread' in props && !earlier && reviewDraftsEnabled() && latest.answer && !latest.answer.confirmed &&
+      <RetryFollowUp request={latest.answer.request} />}
+    {editing && <PrActions followUpTo={id} textareaRef={editor} {...('thread' in props
+      ? { threadReply: { replyTo: latest.answer!.request, thread: { ...props.thread, version: conversationVersion(props.thread) } } }
+      : { lines: { ...props.lines, conversation } })}
+      onCancel={() => setReplyTo(null)} onSent={reply => { if ('lines' in props) props.onReply(reply); setReplyTo(null); }} />}
+  </div>;
+}
+
+export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef, quote, setQuote, onSent, onCancel }: {
   followUpTo?: string;
+  threadReply?: ThreadFollowUp;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   thread?: PublishedThread; lines?: Lines; quote?: string | null; setQuote?: (text: string | null) => void;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
@@ -92,19 +149,23 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
   const key = JSON.stringify(['review-action', review.url, review.revision, followUpTo ?? thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
-  const initialMode = lines ? (agent ? 'agent' : 'github') : null;
+  const initialMode = followUpTo ? 'agent' : lines ? (agent ? 'agent' : 'github') : null;
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
   const target = followUpTo ? 'follow-up:' + followUpTo : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
-  const [receipt, setReceipt] = useState<{ key: string; note: Receipt } | null>(() => {
+  const [receipt, setReceipt] = useState<{ key: string; note: Receipt; replaces?: string } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
   });
-  const sent = receipt?.key === receiptKey ? receipt.note : null;
+  const local = receipt?.key === receiptKey ? receipt : undefined;
   const client = useQueryClient();
   const [publicStatus, setPublicStatus] = useState('');
   const answers = useContext(AgentAnswers);
-  const previous = answers?.get(thread?.url ?? '');
+  const cached = answers?.get(thread?.url ?? '');
+  // A just-sent question may have replaced the cached answer before the refetch finishes.
+  const previous = cached && cached.request === local?.replaces && !(cached.summary && cached.version === version) ? undefined : cached;
+  const sent = previous && previous.request !== local?.note.id ? savedReceipt(previous) : local?.note;
   const answer = previous?.version === version ? previous : undefined;
+  const earlier = !!previous && !answer;
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
@@ -153,7 +214,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
         let delivery: { status: Receipt['status']; id: string };
         try {
           delivery = reviewDraftsEnabled()
-            ? await addressReview(review, thread ? [thread] : lines!, draft.trim())
+            ? await addressReview(review, threadReply ?? (thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }), draft.trim())
                 .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
             : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
         } catch (error) {
@@ -161,7 +222,7 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
           delivery = { id: error.request, status: 'unconfirmed' };
         }
         const note = { ...delivery, author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString() };
-        const receipt = { key: receiptKey, note };
+        const receipt = { key: receiptKey, note, replaces: cached?.request };
         if (thread) { try { sessionStorage.setItem(receiptKey, JSON.stringify(receipt)); } catch {} }
         setReceipt(receipt);
         onSent?.(note);
@@ -223,14 +284,14 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
     {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
   </>;
-  if (lines && current) {
+  if ((lines || threadReply) && current) {
     return <fieldset disabled={pending} className="min-w-0 space-y-2">
       <CommentEditor
         key={current}
         textareaRef={textareaRef}
         autoFocus
         maxLength={65536}
-        lineLabel={followUpTo ? undefined : commentLineLabel(lines.start, lines.end)}
+        lineLabel={followUpTo || !lines ? undefined : commentLineLabel(lines.start, lines.end)}
         ariaLabel={current === 'agent' ? 'Instructions for workspace agent' : reply}
         placeholder={followUpTo ? 'Ask a follow-up privately' : current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
         submitLabel={current === 'agent' ? 'Send to agent' : reply}
@@ -264,11 +325,17 @@ export function PrActions({ thread, lines, followUpTo, textareaRef, quote, setQu
     </fieldset>;
   }
   return <fieldset disabled={pending || (sendingAll && current === 'agent')} className="min-w-0 space-y-2">
-    {sent && thread && <PrivateReceipt note={sent} answer={answer} />}
+    {thread && previous?.earlier?.length && <details className="space-y-2">
+      <summary className="cursor-pointer text-xs text-text-secondary">Earlier private conversations ({previous.earlier.length})</summary>
+      {previous.earlier.map(answer => <PrivateConversation key={answer.request} thread={thread}
+        answer={answer} note={savedReceipt(answer)} earlier />)}
+    </details>}
+    {thread && previous?.summary
+      ? <PrivateConversation key={previous.request} thread={thread} answer={previous} note={sent} earlier={earlier} />
+      : sent && thread && <PrivateReceipt note={sent} answer={previous} earlier={earlier} />}
     {answer && !answer.summary && !sent && !pending && <p role="status" className="text-xs text-text-secondary">
       {answer.confirmed ? waitingForReply : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
-    {previous?.summary && !(sent && answer) && <PrivateAnswer summary={previous.summary} earlier={!answer} />}
     {outdatedEdit && <div className="space-y-2 text-xs">
       <p>The suggestion changed. Copy your draft before discarding it.</p>
       <textarea readOnly aria-label="Previous draft" value={edit.text} className="w-full rounded border border-border bg-bg p-2 text-sm" />

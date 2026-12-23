@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getDiffFiles, getDiffSummary, getUntrackedSignature, resolveRef, revertFile } from '../src/diff.js';
+import { getDiffFiles, getDiffStatForRef, getDiffSummary, getUntrackedSignature, resolveRef, revertFile } from '../src/diff.js';
 
 const cwd = process.cwd();
 let repo: string;
@@ -105,6 +105,72 @@ it('lists an unstaged move by its new path only', () => {
   renameSync('[item].txt', 'moved/item.txt');
 
   expect(getDiffFiles('work')).toEqual(['moved/item.txt']);
+});
+
+it.each(['work', 'unstaged'])('detects a same-size edit with unchanged line counts in %s', ref => {
+  utimesSync('[item].txt', 1, 1);
+  const before = getDiffStatForRef(ref);
+
+  writeFileSync('[item].txt', 'other\n');
+  utimesSync('[item].txt', 2, 2);
+
+  expect(getDiffStatForRef(ref)).not.toBe(before);
+});
+
+it('only updates the staged fingerprint when the new edit is staged', () => {
+  git('add', '.');
+  const before = getDiffStatForRef('staged');
+
+  writeFileSync('[item].txt', 'other\n');
+  expect(getDiffStatForRef('staged')).toBe(before);
+
+  git('add', '.');
+  expect(getDiffStatForRef('staged')).not.toBe(before);
+});
+
+it('finds edits to renamed files with unusual paths when launched in a subdirectory', () => {
+  const path = 'a\tb.txt';
+  git('mv', '[item].txt', path);
+  mkdirSync('sub');
+  process.chdir('sub');
+  const before = getDiffStatForRef('work', repo);
+
+  writeFileSync(join(repo, path), 'another edit\n');
+
+  expect(getDiffStatForRef('work', repo)).not.toBe(before);
+});
+
+it('keeps the work fingerprint stable across staging and unstaging an edit', () => {
+  const before = getDiffStatForRef('work');
+
+  git('add', '[item].txt');
+  expect(getDiffStatForRef('work')).toBe(before);
+
+  git('restore', '--staged', '[item].txt');
+  expect(getDiffStatForRef('work')).toBe(before);
+});
+
+it('detects edits from a subdirectory even when diff.relative is enabled', () => {
+  git('config', 'diff.relative', 'true');
+  mkdirSync('sub');
+  writeFileSync('sub/nested.txt', 'one\n');
+  git('add', 'sub/nested.txt');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'add nested');
+  writeFileSync('sub/nested.txt', 'two\n');
+  utimesSync('sub/nested.txt', 1, 1);
+  utimesSync('[item].txt', 1, 1);
+
+  process.chdir('sub');
+  const beforeNested = getDiffStatForRef('work', repo);
+
+  writeFileSync(join(repo, 'sub/nested.txt'), 'six\n');
+  utimesSync(join(repo, 'sub/nested.txt'), 2, 2);
+  const afterNested = getDiffStatForRef('work', repo);
+  expect(afterNested).not.toBe(beforeNested);
+
+  writeFileSync(join(repo, '[item].txt'), 'other\n');
+  utimesSync(join(repo, '[item].txt'), 2, 2);
+  expect(getDiffStatForRef('work', repo)).not.toBe(afterNested);
 });
 
 it('changes the untracked signature when an untracked file is edited', () => {
