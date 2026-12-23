@@ -176,6 +176,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   const previous = cached && cached.request === local?.replaces && !(cached.summary && cached.version === version) ? undefined : cached;
   const sent = previous && previous.request !== local?.note.id ? savedReceipt(previous) : local?.note;
   const answer = previous?.version === version ? previous : undefined;
+  const earlier = !!previous && !answer;
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
@@ -341,8 +342,8 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         answer={answer} note={savedReceipt(answer)} earlier />)}
     </details>}
     {thread && previous?.summary
-      ? <PrivateConversation key={previous.request} thread={thread} answer={previous} note={sent} earlier={!answer} />
-      : sent && thread && <PrivateReceipt note={sent} answer={previous} earlier={!answer} />}
+      ? <PrivateConversation key={previous.request} thread={thread} answer={previous} note={sent} earlier={earlier} />
+      : sent && thread && <PrivateReceipt note={sent} answer={previous} earlier={earlier} />}
     {answer && !answer.summary && !sent && !pending && <p role="status" className="text-xs text-text-secondary">
       {answer.confirmed ? <AgentProgress>{waitingForReply}</AgentProgress> : 'Delivery unconfirmed. Check the agent before sending again.'}
     </p>}
