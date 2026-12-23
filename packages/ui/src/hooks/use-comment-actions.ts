@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { CommentAuthor, CommentSide } from '../components/comments/types';
+import type { CommentAuthor, CommentSide, LineSelection } from '../components/comments/types';
 import * as api from '../lib/api';
 
 export function useCommentActions(sessionId: string | null, enabled: boolean) {
@@ -10,23 +10,26 @@ export function useCommentActions(sessionId: string | null, enabled: boolean) {
     queryClient.invalidateQueries({ queryKey: ['threads', sessionId] });
   }, [queryClient, sessionId]);
 
-  const addThread = useCallback((filePath: string, side: CommentSide, startLine: number, endLine: number, body: string, author: CommentAuthor, anchorContent?: string) => {
-    if (!enabled || !sessionId) {
-      return;
-    }
-    api.createThread({ sessionId, filePath, side, startLine, endLine, body, author, anchorContent }).then(() => {
+  const saveComment = useCallback(async (target: { id: string } | (LineSelection & { anchorContent?: string }), body: string, author: CommentAuthor) => {
+    if (!enabled) return;
+    if ('id' in target) {
+      const reply = await api.replyToThread(target.id, body, author);
       invalidateThreads();
-    });
+      return { id: target.id, version: reply.threadVersion };
+    }
+    if (!sessionId) return;
+    const thread = await api.createThread({ sessionId, ...target, body, author });
+    invalidateThreads();
+    return thread;
   }, [enabled, sessionId, invalidateThreads]);
 
-  const addReply = useCallback((threadId: string, body: string, author: CommentAuthor) => {
-    if (!enabled) {
-      return;
-    }
-    api.replyToThread(threadId, body, author).then(() => {
-      invalidateThreads();
-    });
-  }, [enabled, invalidateThreads]);
+  const addThread = useCallback((filePath: string, side: CommentSide, startLine: number, endLine: number, body: string, author: CommentAuthor, anchorContent?: string) => {
+    void saveComment({ filePath, side, startLine, endLine, anchorContent }, body, author);
+  }, [saveComment]);
+
+  const addReply = useCallback((id: string, body: string, author: CommentAuthor) => {
+    void saveComment({ id }, body, author);
+  }, [saveComment]);
 
   const resolveThread = useCallback((threadId: string) => {
     if (!enabled) {
@@ -92,6 +95,7 @@ export function useCommentActions(sessionId: string | null, enabled: boolean) {
   }, [enabled, sessionId, invalidateThreads]);
 
   return {
+    saveComment,
     addThread,
     addReply,
     resolveThread,

@@ -1,16 +1,16 @@
-import { createContext, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useEffect, type ReactNode } from 'react';
+import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { reviewHost } from '../../hooks/use-review-host';
-import { createThread, replyToThread } from '../../lib/api';
+import type { CommentActions } from '../../hooks/use-comment-actions';
 import { sendWorkspaceAgent, UnconfirmedDelivery } from '../../lib/pr-agent';
 import { AgentInstructionsDialog, AgentProgress, OpenAgent, useAgentInstructions } from './agent-actions';
 import { DEFAULT_AUTHOR, type CommentThread, type LineSelection } from './types';
 
 export type LocalTarget = (LineSelection & { anchorContent?: string }) | CommentThread;
 type Delivery = 'sending' | 'sent' | 'queued' | 'unconfirmed';
-type Receipt = { version: string; status: Delivery; at: number };
-type Receipts = Record<string, Receipt>;
+type Receipts = Record<string, { status: Delivery; expires: number }>;
+type Message = { target: LocalTarget; body: string; saved: () => void } | { threads: string[]; instructions: string };
 
 export const LocalAgent = createContext<{
   busy: boolean;
@@ -22,147 +22,114 @@ function canAddress(thread: CommentThread) {
   return !!thread.version && thread.status === 'open' && thread.comments.at(-1)?.author.type === 'user';
 }
 
-function target(thread: CommentThread) {
-  return `${thread.id}@${thread.version}`;
+function target({ id, version }: Pick<CommentThread, 'id' | 'version'>) {
+  return `${id}@${version}`;
 }
 
-export function LocalAgentReview({ session, threads, hidden, children }: {
-  session: string | null; threads: CommentThread[]; hidden: boolean; children: ReactNode;
-}) {
-  const host = reviewHost();
-  if (!session || !host || new URLSearchParams(location.search).get('localAgent') !== '1') return children;
-  return <Review key={session} session={session} threads={threads} hidden={hidden} origin={host.origin}>{children}</Review>;
-}
-
-function Review({ session, threads, hidden, origin, children }: {
-  session: string; threads: CommentThread[]; hidden: boolean; origin: string; children: ReactNode;
-}) {
+function useReceipts(session: string) {
   const client = useQueryClient();
-  const draft = useAgentInstructions();
   const key = 'local-agent:' + session;
-  const [receipts, setReceipts] = useState<Receipts>(() => {
-    try {
-      const saved: Receipts = JSON.parse(sessionStorage.getItem(key) || '{}');
-      for (const receipt of Object.values(saved)) {
-        if (receipt.status === 'sending') receipt.status = 'unconfirmed';
-      }
-      return saved;
-    } catch { return {}; }
+  const { data: receipts = {} } = useQuery<Receipts>({
+    queryKey: [key], queryFn: skipToken,
+    initialData: () => {
+      try {
+        const saved: Receipts = JSON.parse(sessionStorage.getItem(key) || '{}');
+        for (const [id, receipt] of Object.entries(saved)) {
+          if (!receipt.expires || receipt.expires <= Date.now()) delete saved[id];
+          else if (receipt.status === 'sending') receipt.status = 'unconfirmed';
+        }
+        return saved;
+      } catch { return {}; }
+    },
   });
-  const latestReceipts = useRef(receipts);
-  const sending = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [selection, setSelection] = useState<{ key: string; count: number }>();
-  const [error, setError] = useState<Error | null>(null);
 
-  function status(thread: CommentThread) {
-    const receipt = receipts[thread.id];
-    if (receipt && canAddress(thread) && receipt.version === thread.version) return receipt.status;
-  }
-
-  function persist(next: Receipts) {
-    latestReceipts.current = next;
-    try { sessionStorage.setItem(key, JSON.stringify(next)); } catch {}
-    setReceipts(next);
+  function updateReceipts(ids: string[] = [], status?: Delivery) {
+    const now = Date.now();
+    const next = { ...client.getQueryData<Receipts>([key]) };
+    for (const [id, receipt] of Object.entries(next)) {
+      if (receipt.expires <= now) delete next[id];
+    }
+    for (const id of ids) {
+      if (status) next[id] = { status, expires: now + 10 * 60_000 };
+      else delete next[id];
+    }
+    client.setQueryData([key], next);
+    try {
+      sessionStorage.setItem(key, JSON.stringify(next));
+      if (status && status !== 'sending') sessionStorage.setItem('local-resolve:' + session, String(now));
+    } catch {}
   }
 
   useEffect(() => {
-    const pending = Object.values(receipts);
-    if (!pending.length) return;
-    const deadline = Math.min(...pending.map(r => r.at)) + 600_000;
-    const timer = setTimeout(() => persist(Object.fromEntries(
-      Object.entries(latestReceipts.current).filter(([, r]) => r.at + 600_000 > Date.now())
-    )), Math.max(0, deadline - Date.now()));
+    const deadline = Math.min(...Object.values(receipts).map(r => r.expires));
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(() => updateReceipts(), deadline - Date.now());
     return () => clearTimeout(timer);
   }, [receipts]);
 
-  const eligible = threads.filter(t => canAddress(t) && !status(t));
-  const blocked = selection && selection.key !== eligible.map(target).join(',')
-    ? 'The selected threads changed. Review them before sending again.' : undefined;
-  const waiting = threads.some(t => { const state = status(t); return state && state !== 'unconfirmed'; });
+  return { receipts, mark: updateReceipts };
+}
 
-  async function deliver(batch: CommentThread[], instructions: string, save?: () => Promise<CommentThread>) {
-    if (sending.current || hidden) return;
-    sending.current = true;
-    setBusy(true);
-    setError(null);
-    function mark(status?: Delivery) {
-      if (status && status !== 'sending') {
-        try { sessionStorage.setItem('local-resolve:' + session, String(Date.now())); } catch {}
-      }
-      const next = { ...latestReceipts.current };
-      for (const t of batch) {
-        if (status && t.version) next[t.id] = { version: t.version, status, at: Date.now() };
-        else delete next[t.id];
-      }
-      persist(next);
-    }
-    try {
-      if (save) batch = [await save()];
-      if (!batch.length) return;
-      mark('sending');
-      const result = await sendWorkspaceAgent('local', { session, threads: batch.map(target), instructions });
-      mark(result);
-      if (draft.dialog.current?.open) close();
-    } catch (err) {
-      const uncertain = err instanceof UnconfirmedDelivery;
-      mark(uncertain ? 'unconfirmed' : undefined);
-      const failure = err instanceof Error ? err : new Error(String(err));
-      if (uncertain) close();
-      if (draft.dialog.current?.open) setError(failure);
-      else toast.error(failure.message);
-    } finally {
-      if (batch.length) void client.invalidateQueries({ queryKey: ['threads', session] });
-      sending.current = false;
-      setBusy(false);
-    }
+type ReviewProps = { threads: CommentThread[]; hidden: boolean; saveComment: CommentActions['saveComment']; children: ReactNode };
+
+export function LocalAgentReview({ session, ...props }: ReviewProps & { session: string | null }) {
+  if (!session || !reviewHost() || new URLSearchParams(location.search).get('localAgent') !== '1') return props.children;
+  return <Review key={session} session={session} {...props} />;
+}
+
+function Review({ session, threads, hidden, saveComment, children }: ReviewProps & { session: string }) {
+  const client = useQueryClient();
+  const draft = useAgentInstructions();
+  const mutationKey = ['local-agent', session];
+  const { receipts, mark } = useReceipts(session);
+  const targets = threads.filter(canAddress).map(target);
+  const eligible = targets.filter(id => !receipts[id]);
+  const waiting = targets.some(id => receipts[id] && receipts[id].status !== 'unconfirmed');
+
+  function status(thread: CommentThread) {
+    if (canAddress(thread)) return receipts[target(thread)]?.status;
   }
 
-  function ask(target: LocalTarget, body: string, saved: () => void) {
-    return deliver([], '', async () => {
-      let thread: CommentThread;
-      if ('id' in target) {
-        const reply = await replyToThread(target.id, body, DEFAULT_AUTHOR);
-        thread = { ...target, version: reply.threadVersion, status: 'open', comments: [...target.comments, reply] };
-      } else {
-        thread = await createThread({ ...target, sessionId: session, body, author: DEFAULT_AUTHOR });
+  const busy = useIsMutating({ mutationKey }) > 0;
+  const { mutateAsync, error, reset } = useMutation({
+    mutationKey, retry: false, networkMode: 'always',
+    mutationFn: async (message: Message) => {
+      let batch: string[];
+      if ('target' in message) {
+        const thread = await saveComment(message.target, message.body, DEFAULT_AUTHOR);
+        if (!thread?.version) throw new Error('Refresh the review before sending.');
+        message.saved();
+        batch = [target(thread)];
+      } else batch = message.threads;
+      mark(batch, 'sending');
+      try {
+        const instructions = 'instructions' in message ? message.instructions : '';
+        const result = await sendWorkspaceAgent('local', { session, threads: batch, instructions });
+        mark(batch, result);
+      } catch (err) {
+        mark(batch, err instanceof UnconfirmedDelivery ? 'unconfirmed' : undefined);
+        throw err;
       }
-      saved();
-      void client.invalidateQueries({ queryKey: ['threads', session] });
-      return thread;
-    });
-  }
-
-  function close() {
-    draft.close();
-    setSelection(undefined);
-  }
-
-  const addressAll = useEffectEvent((custom: boolean) => {
-    if (busy || !eligible.length || draft.dialog.current?.open) return;
-    if (!custom) return void deliver(eligible, '');
-    setError(null);
-    setSelection({ key: eligible.map(target).join(','), count: eligible.length });
-    draft.open();
+    },
+    onSettled: () => { void client.invalidateQueries({ queryKey: ['threads', session] }); },
   });
 
-  useEffect(() => {
-    if (hidden) return;
-    const label = busy ? 'Sending…' : !eligible.length && waiting ? 'Waiting for agent' : '';
-    window.parent.postMessage({ source: 'diffity', kind: 'local-bulk', count: eligible.length, status: label, head: session }, origin);
-    const receive = (event: MessageEvent) => {
-      const m = event.data;
-      if (event.source === window.parent && event.origin === origin && m?.source === 'diffity-host' &&
-          m.kind === 'address-all' && m.head === session) addressAll(m.custom);
-    };
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [hidden, busy, eligible.length, waiting, session, origin]);
+  async function deliver(message: Message) {
+    if (hidden || client.isMutating({ mutationKey })) return;
+    try {
+      await mutateAsync(message);
+      if (draft.dialog.current?.open) draft.close();
+    } catch (err) {
+      if (err instanceof UnconfirmedDelivery && draft.dialog.current?.open) draft.close();
+      if (!draft.dialog.current?.open) toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
 
-  return <LocalAgent.Provider value={{ busy, status, ask }}>
+  return <LocalAgent.Provider value={{ busy, status, ask: (target, body, saved) => deliver({ target, body, saved }) }}>
     {children}
-    <AgentInstructionsDialog draft={draft} count={selection?.count ?? 0} blocked={busy ? undefined : blocked}
-      pending={busy} error={error} onSend={text => void deliver(eligible, text.trim())} onCancel={close} />
+    <AgentInstructionsDialog draft={draft} head={hidden ? undefined : session} target={eligible.join(',')}
+      count={eligible.length} waiting={waiting} pending={busy} error={error} reset={reset}
+      onSend={text => void deliver({ threads: eligible, instructions: text.trim() })} />
   </LocalAgent.Provider>;
 }
 

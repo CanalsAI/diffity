@@ -7,7 +7,7 @@ import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, address
 import { reviewHost } from '../../hooks/use-review-host';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
-import { primaryActionClass, AgentProgress, AddressWithAgent, OpenAgent } from './agent-actions';
+import { primaryActionClass, AgentProgress, SendToAgent, OpenAgent } from './agent-actions';
 import { CommentBubble, CommentCard } from './comment-bubble';
 import { DEFAULT_AUTHOR, type Comment } from './types';
 import { useCommentDraftState } from './comment-drafts';
@@ -368,8 +368,9 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         {suggested ? <button className={secondary} onClick={() => submit('dismiss')}>Dismiss</button>
           : <button className={secondary} onClick={cancel}>Cancel</button>}
       </> : <>
-        {thread && agent && canAddress(thread) && canSend && <AddressWithAgent
-          disabled={!!stale} sending={sendingAll} onSend={() => submit('agent')} onInstructions={() => setMode('agent')}
+        {thread && agent && canAddress(thread) && canSend && <SendToAgent
+          disabled={!!stale || sendingAll} onClick={() => submit('agent')}
+          instructionsDisabled={sendingAll} onInstructions={() => setMode('agent')}
         />}
         {canReply(thread) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}

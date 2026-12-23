@@ -347,7 +347,7 @@ export function DiffPage() {
   }
 
   return (
-    <LocalAgentReview session={reviewsEnabled ? sessionId : null} threads={threads} hidden={hidden}>
+    <LocalAgentReview saveComment={commentActions.saveComment} session={reviewsEnabled ? sessionId : null} threads={threads} hidden={hidden}>
     <LocalPullRequest.Provider value={publishedPr === githubDetails?.prUrl ? githubDetails : null}><div className="flex flex-col h-screen bg-bg text-text font-sans">
       <Toolbar
         viewMode={viewMode}

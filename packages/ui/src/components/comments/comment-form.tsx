@@ -1,5 +1,5 @@
 import { LocalAgent, type LocalTarget } from './local-agent';
-import { primaryActionClass } from './agent-actions';
+import { SendToAgent } from './agent-actions';
 import { useRef, useEffect, useContext, useState } from 'react';
 import { useCommentDraftState } from './comment-drafts';
 
@@ -152,14 +152,12 @@ export function CommentEditor({
         >
           {submitLabel}
         </button>
-        {onSendToAgent && <button className={primaryActionClass} disabled={sendDisabled}
+        {onSendToAgent && <SendToAgent disabled={sendDisabled} sending={saving}
           title={agentShortcut ? '⌘/Ctrl+Enter or ⌘/Ctrl+Shift+Enter' : '⌘/Ctrl+Shift+Enter'}
           aria-keyshortcuts={agentShortcut
             ? 'Meta+Enter Control+Enter Meta+Shift+Enter Control+Shift+Enter'
             : 'Meta+Shift+Enter Control+Shift+Enter'}
-          onClick={handleSend}>
-          {saving ? 'Sending…' : 'Send to agent'}
-        </button>}
+          onClick={handleSend} />}
       </div>
     </div>
   );

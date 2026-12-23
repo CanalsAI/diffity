@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentProps } from 'react';
 import { useCommentDraftState } from './comment-drafts';
 import { Spinner } from '../icons/spinner';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
@@ -16,13 +16,19 @@ export function AgentProgress({ children, queued }: { children?: string; queued?
 
 export const primaryActionClass = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
 
-export function AddressWithAgent({ disabled, sending, onSend, onInstructions }: {
-  disabled: boolean; sending: boolean; onSend: () => void; onInstructions: () => void;
+export function SendToAgent({ onInstructions, instructionsDisabled, sending, ...button }: ComponentProps<'button'> & {
+  onInstructions?: () => void;
+  instructionsDisabled?: boolean;
+  sending?: boolean;
 }) {
+  const send = <button {...button} className={primaryActionClass + (onInstructions ? ' rounded-r-none' : '')}>
+    {sending ? 'Sending…' : 'Send to agent'}
+  </button>;
+  if (!onInstructions) return send;
   return <div className="flex">
-    <button disabled={disabled || sending} className={primaryActionClass + ' rounded-r-none'} onClick={onSend}>Address with agent</button>
+    {send}
     <button className={primaryActionClass + ' group/instructions relative rounded-l-none border-l border-white/40'}
-      aria-label="Add instructions" disabled={sending} onClick={onInstructions}>
+      aria-label="Add instructions" disabled={instructionsDisabled} onClick={onInstructions}>
       <ChevronDownIcon />
       <span aria-hidden="true" className="pointer-events-none invisible absolute top-full left-1/2 z-30 mt-1 w-max -translate-x-1/2 rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text shadow-md group-hover/instructions:visible group-focus-visible/instructions:visible">
         Add instructions
@@ -44,20 +50,50 @@ export function useAgentInstructions() {
   return { dialog, text, setText, open, close };
 }
 
-export function AgentInstructionsDialog({ draft, count, blocked, pending, error, onSend, onCancel }: {
+export function AgentInstructionsDialog({ draft, head, pr, target, count, waiting, blocked, pending, error, onSend, reset }: {
+  head?: string;
+  pr?: string;
+  target: string;
+  waiting: boolean;
   draft: ReturnType<typeof useAgentInstructions>;
   count: number;
   blocked?: string;
   pending: boolean;
   error: Error | null;
   onSend: (text: string) => void;
-  onCancel: () => void;
+  reset: () => void;
 }) {
-  const { dialog, text, setText } = draft;
+  const { dialog, text, setText, open, close } = draft;
+  const [selection, setSelection] = useState<{ target: string; count: number }>();
+  const status = pending ? 'Sending…' : !count && waiting ? 'Waiting for agent' : '';
+  const addressAll = useEffectEvent((custom: boolean) => {
+    if (!count || pending || dialog.current?.open) return;
+    setSelection({ target, count });
+    if (custom) {
+      reset();
+      open();
+    } else onSend('');
+  });
+  useEffect(() => {
+    const origin = reviewHost()?.origin;
+    if (!origin || !head) return;
+    const receive = (event: MessageEvent) => {
+      const m = event.data;
+      if (event.source === window.parent && event.origin === origin && m?.source === 'diffity-host' &&
+          m.kind === 'address-all' && m.pr === pr && m.head === head) addressAll(m.custom);
+    };
+    window.addEventListener('message', receive);
+    window.parent.postMessage({ source: 'diffity', kind: pr ? 'review-bulk' : 'local-bulk', pr, head, count, status }, origin);
+    return () => window.removeEventListener('message', receive);
+  }, [head, pr, count, status]);
+
+  const onCancel = () => { close(); reset(); };
+  const changed = selection && selection.target !== target;
+  const warning = blocked ?? (changed ? 'The open threads changed. Copy your instructions and reopen Address all with agent.' : undefined);
   return <dialog ref={dialog} onCancel={e => { e.preventDefault(); if (!pending) onCancel(); }}
     className="m-auto w-lg max-w-full rounded-lg border border-border bg-bg p-4 text-text backdrop:bg-black/50">
-    <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (!blocked && !pending && count) onSend(text); }}>
-      <label className="block text-sm">Private instructions for {count} open {count === 1 ? 'thread' : 'threads'}
+    <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (!warning && !pending && count) onSend(text); }}>
+      <label className="block text-sm">Private instructions for {selection?.count} open {selection?.count === 1 ? 'thread' : 'threads'}
         <textarea autoFocus disabled={pending} rows={4} className="mt-2 block w-full rounded border border-border bg-bg-secondary p-2"
           value={text} onChange={e => setText(e.target.value)}
           onKeyDown={e => {
@@ -67,10 +103,10 @@ export function AgentInstructionsDialog({ draft, count, blocked, pending, error,
             }
           }} />
       </label>
-      {blocked && !pending && <p role="status" className="text-sm">{blocked}</p>}
+      {warning && !pending && <p role="status" className="text-sm">{warning}</p>}
       {error && <p role="alert" className="text-sm text-deleted">{error.message}</p>}
       <div className="flex gap-2 text-sm">
-        <button disabled={pending || !!blocked || !count} className="rounded bg-accent px-3 py-1 text-white">Send to agent</button>
+        <SendToAgent type="submit" disabled={pending || !!warning || !count} />
         <button type="button" disabled={pending} onClick={onCancel}>Cancel</button>
       </div>
     </form>
