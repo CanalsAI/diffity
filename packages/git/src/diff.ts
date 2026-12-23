@@ -67,16 +67,17 @@ export function getUntrackedDiff(files: string[]): string {
   return diffs.join('\n');
 }
 
-// Includes size and mtime so editing an untracked file changes the signature, not just adding or removing one.
+function fileSignature(file: string) {
+  try {
+    const { size, mtimeMs } = lstatSync(file);
+    return `${file}\t${size}\t${mtimeMs}`;
+  } catch {
+    return file;
+  }
+}
+
 export function getUntrackedSignature(): string {
-  return getUntrackedFiles().map(file => {
-    try {
-      const { size, mtimeMs } = lstatSync(file);
-      return `${file}\t${size}\t${mtimeMs}`;
-    } catch {
-      return file;
-    }
-  }).join('\n');
+  return execLarge('git ls-files --others --exclude-standard -z').split('\0').filter(Boolean).map(fileSignature).join('\0');
 }
 
 export type RefDiffArgs = { type: 'args'; args: string[]; includeUntracked: boolean };
@@ -160,19 +161,40 @@ function getDiffForPaths(args: string[], paths: string[]): string {
   }
 }
 
-export function getDiffStat(args: string[] = []): string {
-  const cmd = ['git', 'diff', '--stat', ...args].join(' ');
+function isWorktreeDiff(args: string[]): boolean {
+  let refs = 0;
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (arg === '--staged' || arg === '--cached' || arg.includes('..')) return false;
+    if (!arg.startsWith('-')) refs++;
+  }
+  return refs < 2;
+}
+
+export function getDiffStat(args: string[] = [], repoRoot = process.cwd()): string {
   try {
-    return execLarge(cmd);
+    // Without rename detection, each raw record has one header and one NUL-delimited path.
+    const raw = gitDiffWithEnv(process.env, ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-relative', ...args]);
+    if (!isWorktreeDiff(args)) return raw;
+    const fields = raw.split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      // Git reports a blob ID when a working-tree file matches the index and zeros otherwise.
+      // Normalize destination IDs and stat the file so staging/unstaging doesn't look like an edit.
+      if (/ [0-9a-f]+ [AMTU]$/.test(fields[i])) {
+        fields[i] = fields[i].replace(/ [0-9a-f]+ ([AMTU])$/, ' 0 $1');
+        fields[i + 1] = fileSignature(join(repoRoot, fields[i + 1]));
+      }
+    }
+    return fields.join('\0');
   } catch {
     return '';
   }
 }
 
-export function getDiffStatForRef(ref: string): string {
+export function getDiffStatForRef(ref: string, repoRoot?: string): string {
   const resolved = resolveDiffArgs(ref);
 
-  let stat = getDiffStat(resolved.args);
+  let stat = getDiffStat(resolved.args, repoRoot);
   if (resolved.includeUntracked) {
     stat += '\n' + getUntrackedSignature();
   }
