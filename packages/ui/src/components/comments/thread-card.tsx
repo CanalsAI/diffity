@@ -1,8 +1,9 @@
-import { useRef } from 'react';
+import { useContext, useRef } from 'react';
 import { useCommentDraftState } from './comment-drafts';
 import type { CommentThread as CommentThreadType } from './types';
 import { isThreadResolved } from './types';
 import { CommentBubble } from './comment-bubble';
+import { LocalAgent, LocalThreadStatus } from './local-agent';
 import { CommentForm } from './comment-form';
 import { TrashIcon } from '../icons/trash-icon';
 import { cn } from '../../lib/cn';
@@ -35,9 +36,16 @@ export function ThreadCard(props: ThreadCardProps) {
     className,
     children,
   } = props;
-  const [showReply, setShowReply, restored] = useCommentDraftState(`reply-open:${thread.id}`, false);
+  const [replyMode, setReplyMode, restored] = useCommentDraftState<'agent' | 'comment' | null>(`reply-open:${thread.id}`, null);
   const skipInitialFocus = useRef(restored);
   const resolved = isThreadResolved(thread);
+  const agent = useContext(LocalAgent);
+  const latest = thread.comments.at(-1);
+  const agentReply = agent && latest?.author.type === 'agent';
+  function openReply() {
+    skipInitialFocus.current = false;
+    setReplyMode(agentReply ? 'agent' : 'comment');
+  }
 
   return (
     <div className={cn('rounded-lg overflow-hidden', className)} data-thread-id={thread.id}>
@@ -79,33 +87,34 @@ export function ThreadCard(props: ThreadCardProps) {
           <CommentBubble
             key={comment.id}
             comment={comment}
+            onReplyToAgent={onReply && agentReply && comment === latest && !replyMode ? openReply : undefined}
             onEdit={(body) => onEditComment(comment.id, body)}
             onDelete={() => onDeleteComment(comment.id)}
           />
         ))}
       </div>
+      {!replyMode && <LocalThreadStatus thread={thread} />}
       {onReply && (
-        showReply ? (
+        replyMode ? (
           <div className="px-3 pb-2">
             <CommentForm
+              agentTarget={thread}
               draftKey={`reply:${thread.id}`}
               autoFocus={!skipInitialFocus.current}
               onSubmit={(body) => {
                 onReply(body);
-                setShowReply(false);
+                setReplyMode(null);
               }}
-              onCancel={() => setShowReply(false)}
-              placeholder="Reply..."
-              submitLabel="Reply"
+              onCancel={() => setReplyMode(null)}
+              agentShortcut={replyMode === 'agent'}
+              placeholder={replyMode === 'agent' ? 'Ask a follow-up privately' : 'Reply...'}
+              submitLabel={replyMode === 'agent' ? 'Comment' : 'Reply'}
             />
           </div>
-        ) : (
+        ) : !agentReply && (
           <div className="px-4 pb-2">
             <button
-              onClick={() => {
-                skipInitialFocus.current = false;
-                setShowReply(true);
-              }}
+              onClick={openReply}
               className="text-xs text-accent hover:text-accent-hover transition-colors cursor-pointer"
             >
               Reply

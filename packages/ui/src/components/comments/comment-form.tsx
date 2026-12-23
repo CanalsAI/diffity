@@ -1,4 +1,6 @@
-import { useRef, useEffect } from 'react';
+import { LocalAgent, type LocalTarget } from './local-agent';
+import { SendToAgent } from './agent-actions';
+import { useRef, useEffect, useContext, useState } from 'react';
 import { useCommentDraftState } from './comment-drafts';
 
 interface CommentFormProps {
@@ -9,11 +11,15 @@ interface CommentFormProps {
   autoFocus?: boolean;
   lineLabel?: string;
   draftKey?: string;
+  agentTarget?: LocalTarget;
+  agentShortcut?: boolean;
   focusRequest?: object;
 }
 
 export function CommentForm(props: CommentFormProps) {
-  const { onSubmit, onCancel, autoFocus = true, draftKey, focusRequest } = props;
+  const { onSubmit, onCancel, autoFocus = true, draftKey, focusRequest, agentTarget } = props;
+  const agent = useContext(LocalAgent);
+  const [saving, setSaving] = useState(false);
   const [draft, setDraft, restored] = useCommentDraftState<{ body: string; focusRequest?: object } | null>(draftKey, null);
   const body = draft?.body ?? '';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -33,9 +39,20 @@ export function CommentForm(props: CommentFormProps) {
     }
   }, [autoFocus, restored, focusRequest, setDraft]);
 
+  const send = agent && agentTarget && !('id' in agentTarget && agent.status(agentTarget))
+    ? async (text: string) => {
+      setSaving(true);
+      await agent.ask(agentTarget, text, () => { setDraft(null); onCancel(); });
+      setSaving(false);
+    } : undefined;
+
   return (
     <CommentEditor
       textareaRef={textareaRef}
+      saving={saving}
+      agentBusy={agent?.busy}
+      agentShortcut={props.agentShortcut}
+      onSendToAgent={send}
       placeholder={props.placeholder}
       submitLabel={props.submitLabel}
       lineLabel={props.lineLabel}
@@ -47,7 +64,10 @@ export function CommentForm(props: CommentFormProps) {
   );
 }
 
-interface CommentEditorProps extends Omit<CommentFormProps, 'draftKey' | 'focusRequest'> {
+interface CommentEditorProps extends Omit<CommentFormProps, 'draftKey' | 'focusRequest' | 'agentTarget'> {
+  onSendToAgent?: (text: string) => void;
+  saving?: boolean;
+  agentBusy?: boolean;
   body: string;
   onChange: (body: string) => void;
   textareaRef?: React.Ref<HTMLTextAreaElement>;
@@ -59,20 +79,30 @@ interface CommentEditorProps extends Omit<CommentFormProps, 'draftKey' | 'focusR
 
 export function CommentEditor({
   body, onChange, onCancel, onSubmit, lineLabel, textareaRef, autoFocus, ariaLabel, maxLength, submitDisabled, children,
+  onSendToAgent, saving, agentBusy, agentShortcut,
   placeholder = 'Leave a comment', submitLabel = 'Comment',
 }: CommentEditorProps) {
   const handleSubmit = () => {
     const trimmed = body.trim();
-    if (!trimmed || submitDisabled) {
+    if (!trimmed || saving || submitDisabled) {
       return;
     }
     onSubmit(trimmed);
   };
 
+  const sendDisabled = saving || agentBusy || !body.trim();
+  const handleSend = () => {
+    if (!sendDisabled) onSendToAgent?.(body.trim());
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      handleSubmit();
+      if (agentShortcut || (e.shiftKey && onSendToAgent)) {
+        handleSend();
+      } else {
+        handleSubmit();
+      }
       return;
     }
     if (e.key === 'Escape') {
@@ -94,6 +124,7 @@ export function CommentEditor({
           aria-label={ariaLabel}
           autoFocus={autoFocus}
           maxLength={maxLength}
+          disabled={saving}
           value={body}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -106,6 +137,7 @@ export function CommentEditor({
         {children}
         <div className="flex-1" />
         <button
+          disabled={saving}
           onClick={onCancel}
           className="px-3 py-1.5 text-xs font-medium rounded-md text-text-secondary hover:bg-hover transition-colors cursor-pointer"
         >
@@ -113,11 +145,19 @@ export function CommentEditor({
         </button>
         <button
           onClick={handleSubmit}
-          disabled={!body.trim() || submitDisabled}
+          title={agentShortcut ? undefined : '⌘/Ctrl+Enter'}
+          aria-keyshortcuts={agentShortcut ? undefined : 'Meta+Enter Control+Enter'}
+          disabled={saving || !body.trim() || submitDisabled}
           className="px-3 py-1.5 text-xs font-medium rounded-md bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {submitLabel}
         </button>
+        {onSendToAgent && <SendToAgent disabled={sendDisabled} sending={saving}
+          title={agentShortcut ? '⌘/Ctrl+Enter or ⌘/Ctrl+Shift+Enter' : '⌘/Ctrl+Shift+Enter'}
+          aria-keyshortcuts={agentShortcut
+            ? 'Meta+Enter Control+Enter Meta+Shift+Enter Control+Shift+Enter'
+            : 'Meta+Shift+Enter Control+Shift+Enter'}
+          onClick={handleSend} />}
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { addressReview, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
+import { addressReview, bulkTargetKey, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
@@ -103,6 +103,17 @@ it('addresses open human and Bugbot threads but skips general, own, resolved and
   const bot = { ...open, id: 'two', comments: [{ ...open.comments[0], author: 'cursor[bot]' }] };
   expect(bulkThreads([open, bot, { ...open, id: undefined }, { ...open, isResolved: true },
     { ...open, isOutdated: true }, { ...open, comments: [{ ...open.comments[0], own: true }] }])).toEqual([open, bot]);
+});
+
+it('keeps bulk instructions tied to the same revision and conversations across refreshes', () => {
+  const first = { id: 'one', url: 'url', comments: [], version: '1' };
+  const second = { ...first, id: 'two' };
+  const key = bulkTargetKey('head', [first, second]);
+
+  expect(bulkTargetKey('head', [second, first])).toBe(key);
+  expect(bulkTargetKey('head', [first, { ...second, id: 'three' }])).not.toBe(key);
+  expect(bulkTargetKey('head', [first, { ...second, version: '2' }])).not.toBe(key);
+  expect(bulkTargetKey('push', [first, second])).not.toBe(key);
 });
 
 it('excludes previously sent versions until a reviewer updates the conversation', () => {

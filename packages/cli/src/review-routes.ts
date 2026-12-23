@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   createThread,
+  getThread,
+  threadVersion,
   getThreadsForSession,
   addReply,
   updateThreadStatus,
@@ -13,6 +15,10 @@ import {
 } from './threads.js';
 import { getCurrentSession } from './session.js';
 import { sendJson, sendError, withJsonBody } from './http-utils.js';
+
+export function getReviewThreads(sessionId: string, status?: ThreadStatus) {
+  return getThreadsForSession(sessionId, status).map(t => ({ ...t, version: threadVersion(t) }));
+}
 
 export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pathname: string, url: URL): boolean {
   if (pathname === '/api/sessions/current' && req.method === 'GET') {
@@ -28,8 +34,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
       return true;
     }
     const status = url.searchParams.get('status') as ThreadStatus | null;
-    const threads = getThreadsForSession(sid, status || undefined);
-    sendJson(res, threads);
+    sendJson(res, getReviewThreads(sid, status || undefined));
     return true;
   }
 
@@ -58,7 +63,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
         commentBody as string, author as ThreadAuthor,
         anchorContent as string | undefined,
       );
-      sendJson(res, thread);
+      sendJson(res, { ...thread, version: threadVersion(thread) });
     });
     return true;
   }
@@ -72,7 +77,7 @@ export function handleReviewRoute(req: IncomingMessage, res: ServerResponse, pat
         return;
       }
       const comment = addReply(threadReplyMatch[1], commentBody as string, author as ThreadAuthor);
-      sendJson(res, comment);
+      sendJson(res, { ...comment, threadVersion: threadVersion(getThread(threadReplyMatch[1])!) });
     });
     return true;
   }

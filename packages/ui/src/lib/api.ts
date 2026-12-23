@@ -154,7 +154,7 @@ export function createThread(data: {
   });
 }
 
-export function replyToThread(threadId: string, body: string, author: CommentAuthor): Promise<Comment> {
+export function replyToThread(threadId: string, body: string, author: CommentAuthor): Promise<Comment & { threadVersion: string }> {
   return apiFetch(`/api/threads/${threadId}/reply`, {
     method: 'POST',
     headers: JSON_HEADERS,
