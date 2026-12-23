@@ -140,42 +140,41 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
         coalesce(json_extract(context, '$.selection.revision'), @revision) = @revision)))
     ORDER BY rowid DESC`)
     .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; parent: string | null; url: string | null })[];
-  const answers = new Map<string, Answer>();
+  const versions = new Map<string, Map<string | null, Answer>>();
   // Bulk requests share an ID across threads. Group each private exchange by both ID and URL.
   const roots = new Map<string, Answer>();
   for (const { anchor, parent, url, ...row } of rows) {
     if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
     if (row.thread !== row.request) roots.set(row.request + row.thread, row);
-    const latest = answers.get(row.thread);
-    if (!latest) answers.set(row.thread, row);
-    else if (row.summary && row.version === latest.version && !latest.summary) {
-      // A late answer to an earlier attempt still applies to the same conversation.
-      row.earlier = latest.earlier;
-      answers.set(row.thread, row);
-    } else if (row.summary && row.version !== latest.version) {
-      row.suggestion = null;
-      (latest.earlier ??= []).push(row);
-    }
+    // Rows are newest first. Keep one attempt per version, preferring an answer over a pending retry.
+    const attempts = versions.get(row.thread) ?? new Map<string | null, Answer>();
+    const current = attempts.get(row.version);
+    if (!current || (!current.summary && row.summary)) attempts.set(row.version, row);
+    versions.set(row.thread, attempts);
   }
   for (const { request, parent, url } of rows.reverse()) {
     if (!parent || !url) continue;
     const root = roots.get(parent + url);
     if (root) (root.followUps ??= []).push(request);
   }
-  return [...answers.values()];
+  return [...versions.values()].map(attempts => {
+    const [latest, ...earlier] = attempts.values();
+    if (earlier.length) latest.earlier = earlier.map(row => ({ ...row, suggestion: null }));
+    return latest;
+  });
 }
 
 // Read only the requested items and retries of those same threads. A late answer
 // to a previous attempt also ends the wait for this version of a conversation.
 export function pendingAnswers(pr: string, ids: string[]) {
   // Start with the IDs so SQLite uses the request key instead of scanning every row for the PR.
-  return getDb().prepare(`SELECT thread, unixepoch() - created AS pendingSeconds, json_extract(context, '$.delivered') IS 1 AS confirmed
+  return getDb().prepare(`SELECT request, thread, unixepoch() - created AS pendingSeconds, json_extract(context, '$.delivered') IS 1 AS confirmed
     FROM json_each(@ids) AS ids CROSS JOIN pr_requests AS pending ON pending.request = ids.value
     WHERE ${visible} AND branch = @branch AND summary IS NULL
       AND (thread = request OR NOT EXISTS (
         SELECT 1 FROM pr_requests WHERE ${visible} AND branch = @branch AND thread = pending.thread AND
-          (rowid > pending.rowid OR
-            (summary IS NOT NULL AND json_extract(context, '$.version') IS json_extract(pending.context, '$.version')))
+          (rowid > pending.rowid OR summary IS NOT NULL) AND
+          json_extract(context, '$.version') IS json_extract(pending.context, '$.version')
       ))`).all({ pr, branch: getCurrentBranch(), ids: JSON.stringify(ids) });
 }
 

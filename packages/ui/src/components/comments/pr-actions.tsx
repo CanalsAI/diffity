@@ -69,7 +69,9 @@ export function savedReceipt(answer: Answer): Receipt | undefined {
 function PrivateReceipt({ note, answer, earlier, onReply }: { note: Receipt; answer?: Answer; earlier?: boolean; onReply?: () => void }) {
   const uncertain = note.status === 'unconfirmed' && !answer?.confirmed;
   let label: React.ReactNode = note.status === 'queued' ? 'Queued for workspace agent' : 'Sent to workspace agent';
-  if (uncertain) label = 'Delivery unconfirmed. Check the agent before sending again.';
+  if (uncertain) label = earlier
+    ? 'Delivery unconfirmed. This thread changed, so retry is unavailable. Check the agent before sending a new request.'
+    : 'Delivery unconfirmed. Check the agent before sending again.';
   else if (answer?.confirmed && answer.summary === null) {
     label = <AgentProgress>{note.status === 'queued' ? 'Queued · ' + waitingForReply : waitingForReply}</AgentProgress>;
   }

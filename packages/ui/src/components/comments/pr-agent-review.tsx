@@ -21,6 +21,10 @@ export interface Answer {
   earlier?: Answer[];
 }
 
+function allAnswers(answers: Answer[]) {
+  return answers.flatMap(a => a.earlier ? [a, ...a.earlier] : a);
+}
+
 type StaleReason = 'refreshing' | 'revision' | 'failed' | null;
 export const ReviewStale = createContext<StaleReason>(null);
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
@@ -32,19 +36,21 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   const url = answersUrl(review);
   const client = useQueryClient();
   const previousCompleted = useRef<Set<string> | null>(null);
-  const { data: results, isPending: loadingAnswers, isFetching } = useQuery({
+  const { data: latest, isPending: loadingAnswers, isFetching } = useQuery({
     queryKey: [url],
     queryFn: async ({ signal }) => {
       // Only poll outstanding requests. Always reload the review on resume or after a send.
       const state = client.getQueryState<Answer[]>([url]);
       if (previousCompleted.current && state?.data && !state.isInvalidated) {
-        const waiting = state.data.filter(a => a.summary === null);
+        const waiting = allAnswers(state.data).filter(a => a.summary === null);
         const ids = [...new Set(waiting.map(a => a.request))];
         if (ids.length && ids.length <= 100) {
-          const pending = await apiFetch<Pick<Answer, 'thread' | 'confirmed' | 'pendingSeconds'>[]>(url + '&pending=' + ids.join(','), { signal });
-          const statuses = new Map(pending.map(a => [a.thread, a]));
-          if (statuses.size === waiting.length && waiting.every(a => statuses.get(a.thread)?.confirmed === a.confirmed)) {
-            return state.data.map(a => a.summary === null ? { ...a, pendingSeconds: statuses.get(a.thread)!.pendingSeconds } : a);
+          const pending = await apiFetch<Pick<Answer, 'request' | 'thread' | 'confirmed' | 'pendingSeconds'>[]>(url + '&pending=' + ids.join(','), { signal });
+          const statuses = new Map(pending.map(a => [a.request + a.thread, a]));
+          const status = (a: Answer) => statuses.get(a.request + a.thread);
+          if (statuses.size === waiting.length && waiting.every(a => status(a)?.confirmed === a.confirmed)) {
+            const update = (a: Answer) => a.summary === null ? { ...a, pendingSeconds: status(a)!.pendingSeconds } : a;
+            return state.data.map(a => a.earlier ? { ...update(a), earlier: a.earlier.map(update) } : update(a));
           }
         }
       }
@@ -53,11 +59,13 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
     enabled: (enabled || reviewHistoryOnly()) && !hidden,
     refetchInterval: ({ state }) => {
       if (state.status === 'error') return 3000;
-      if (state.data?.some(a => a.pendingSeconds != null && a.pendingSeconds < 30)) return 250;
-      if (state.data?.some(a => a.pendingSeconds != null && a.pendingSeconds < 120)) return 1000;
-      return state.data?.some(a => a.summary === null) ? 3000 : false;
+      const answers = allAnswers(state.data ?? []);
+      if (answers.some(a => a.pendingSeconds != null && a.pendingSeconds < 30)) return 250;
+      if (answers.some(a => a.pendingSeconds != null && a.pendingSeconds < 120)) return 1000;
+      return answers.some(a => a.summary === null) ? 3000 : false;
     },
   });
+  const results = useMemo(() => latest && allAnswers(latest), [latest]);
   useEffect(() => {
     // The host refreshes the PR on resume. Ignore cached answers until the first fresh read.
     if (hidden) { previousCompleted.current = null; return; }
@@ -67,7 +75,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
     previousCompleted.current = completed;
     if (before && [...completed].some(id => !before.has(id))) onAnswered();
   }, [hidden, isFetching, results, onAnswered]);
-  const answers = useMemo(() => new Map(results?.map(a => [a.thread, a])), [results]);
+  const answers = useMemo(() => new Map(latest?.map(a => [a.thread, a])), [latest]);
   const threads = useMemo(() => results && !stale ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results, stale]);
   const dialog = useRef<HTMLDialogElement>(null);
   const [instructions, setInstructions] = useCommentDraftState('bulk:draft', '');
