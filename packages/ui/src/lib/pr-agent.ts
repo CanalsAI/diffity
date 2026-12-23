@@ -4,6 +4,7 @@ import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
 
 export type Lines = ReturnType<typeof selectedLines> & { revision?: string; replyTo?: string; conversation?: { question: string; answer: string }[] };
+export type ThreadFollowUp = { replyTo: string; thread: PublishedThread };
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
 export function canReply(thread?: PublishedThread) {
@@ -70,9 +71,13 @@ export function bulkThreads(threads: PublishedThread[], answers?: ReadonlyMap<st
 
 type AgentResult = { request: string; thread: string; summary: string | null };
 
-export function completedReviewRequests(answers: AgentResult[]) {
-  // Line questions use their request ID as the thread and stay private.
-  const completed = new Set(answers.filter(a => a.thread !== a.request).map(a => a.request));
+export function completedReviewRequests(answers: (AgentResult & { followUps?: string[] })[]) {
+  // Thread follow-ups may resolve feedback on GitHub. Line questions stay private.
+  const completed = new Set<string>();
+  for (const answer of answers) {
+    if (answer.thread !== answer.request) completed.add(answer.request);
+    for (const id of answer.followUps ?? []) completed.add(id);
+  }
   for (const answer of answers) {
     if (answer.summary === null) completed.delete(answer.request);
   }
@@ -101,14 +106,14 @@ export function privateAction<T>(review: PublishedReview, body: unknown) {
   });
 }
 
-export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines, instructions: string) {
+export async function addressReview(review: PublishedReview, target: PublishedThread[] | Lines | ThreadFollowUp, instructions: string) {
   const context = Array.isArray(target)
     ? { threads: target.map(thread => ({ ...thread, version: conversationVersion(thread) })) }
-    : { selection: target };
+    : 'thread' in target ? { followUp: target } : { selection: target };
   instructions ||= defaultRequest;
   const { id } = await privateAction<{ id: string }>(review, { ...context, instructions });
   // Send small selections with the request so simple questions need no separate CLI read.
-  const preview = Array.isArray(target) ? '' : JSON.stringify({ instructions, selection: target, head: review.head });
+  const preview = 'selection' in context ? JSON.stringify({ instructions, selection: context.selection, head: review.head }) : '';
   const message = !/[\x7f-\x9f]/.test(preview) && new TextEncoder().encode(preview).length <= 8192 ? preview : '';
   const status = await sendAgent(review, message, id).catch(async error => {
     if (!(error instanceof UnconfirmedDelivery)) await privateAction(review, { cancel: id });
