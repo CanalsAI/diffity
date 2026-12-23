@@ -28,6 +28,7 @@ export function postGitHubAction(review: PublishedReview, action: PublishedActio
 
 function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier?: boolean; onReply?: () => void }) {
   return <CommentCard
+    onReplyToAgent={onReply}
     author={{ name: 'Workspace agent', type: 'agent' }}
     header={<>
       <span className="inline-flex items-center gap-1 text-[11px] text-text-secondary">
@@ -40,7 +41,6 @@ function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier
     </>}
   >
     <p className="whitespace-pre-wrap break-words">{summary}</p>
-    {onReply && <button className="mt-2 rounded-md border border-accent/30 bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10" onClick={onReply}>Reply to agent</button>}
   </CommentCard>;
 }
 

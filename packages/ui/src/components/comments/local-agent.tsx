@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { reviewHost } from '../../hooks/use-review-host';
 import { createThread, replyToThread } from '../../lib/api';
 import { sendWorkspaceAgent, UnconfirmedDelivery } from '../../lib/pr-agent';
-import { AddressWithAgent, AgentInstructionsDialog, AgentProgress, OpenAgent, useAgentInstructions } from './agent-actions';
+import { AgentInstructionsDialog, AgentProgress, OpenAgent, useAgentInstructions } from './agent-actions';
 import { DEFAULT_AUTHOR, type CommentThread, type LineSelection } from './types';
 
 export type LocalTarget = (LineSelection & { anchorContent?: string }) | CommentThread;
@@ -16,7 +16,6 @@ export const LocalAgent = createContext<{
   busy: boolean;
   status: (thread: CommentThread) => Delivery | undefined;
   ask: (target: LocalTarget, body: string, saved: () => void) => Promise<void>;
-  address: (thread: CommentThread, custom: boolean) => void;
 } | null>(null);
 
 function canAddress(thread: CommentThread) {
@@ -53,7 +52,7 @@ function Review({ session, threads, hidden, origin, children }: {
   const latestReceipts = useRef(receipts);
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [selection, setSelection] = useState<{ id?: string; key: string; count: number }>();
+  const [selection, setSelection] = useState<{ key: string; count: number }>();
   const [error, setError] = useState<Error | null>(null);
 
   function status(thread: CommentThread) {
@@ -78,8 +77,7 @@ function Review({ session, threads, hidden, origin, children }: {
   }, [receipts]);
 
   const eligible = threads.filter(t => canAddress(t) && !status(t));
-  const targets = !selection ? [] : selection.id ? eligible.filter(t => t.id === selection.id) : eligible;
-  const blocked = selection && selection.key !== targets.map(target).join(',')
+  const blocked = selection && selection.key !== eligible.map(target).join(',')
     ? 'The selected threads changed. Review them before sending again.' : undefined;
   const waiting = threads.some(t => { const state = status(t); return state && state !== 'unconfirmed'; });
 
@@ -140,16 +138,14 @@ function Review({ session, threads, hidden, origin, children }: {
     setSelection(undefined);
   }
 
-  function address(custom: boolean, thread?: CommentThread) {
+  const addressAll = useEffectEvent((custom: boolean) => {
     if (busy || !eligible.length || draft.dialog.current?.open) return;
-    const batch = thread ? [thread] : eligible;
-    if (!custom) return void deliver(batch, '');
+    if (!custom) return void deliver(eligible, '');
     setError(null);
-    setSelection({ id: thread?.id, key: batch.map(target).join(','), count: batch.length });
+    setSelection({ key: eligible.map(target).join(','), count: eligible.length });
     draft.open();
-  }
+  });
 
-  const addressAll = useEffectEvent((custom: boolean) => address(custom));
   useEffect(() => {
     if (hidden) return;
     const label = busy ? 'Sending…' : !eligible.length && waiting ? 'Waiting for agent' : '';
@@ -163,23 +159,19 @@ function Review({ session, threads, hidden, origin, children }: {
     return () => window.removeEventListener('message', receive);
   }, [hidden, busy, eligible.length, waiting, session, origin]);
 
-  return <LocalAgent.Provider value={{ busy, status, ask, address: (t, custom) => address(custom, t) }}>
+  return <LocalAgent.Provider value={{ busy, status, ask }}>
     {children}
     <AgentInstructionsDialog draft={draft} count={selection?.count ?? 0} blocked={busy ? undefined : blocked}
-      pending={busy} error={error} onSend={text => void deliver(targets, text.trim())} onCancel={close} />
+      pending={busy} error={error} onSend={text => void deliver(eligible, text.trim())} onCancel={close} />
   </LocalAgent.Provider>;
 }
 
-export function LocalThreadAction({ thread }: { thread: CommentThread }) {
-  const agent = useContext(LocalAgent);
-  if (!agent || !canAddress(thread)) return null;
-  const state = agent.status(thread);
-  return <div className="px-4 pb-2 text-xs text-text-secondary">
-    {state ? <div role="status" className="flex items-center gap-2">
-      {state === 'unconfirmed' ? 'Delivery unconfirmed. Check the agent before sending again.'
-        : <AgentProgress queued={state === 'queued'}>{state === 'sending' ? 'Sending to workspace agent…' : undefined}</AgentProgress>}
-      <OpenAgent />
-    </div> : <AddressWithAgent disabled={false} sending={agent.busy}
-      onSend={() => agent.address(thread, false)} onInstructions={() => agent.address(thread, true)} />}
+export function LocalThreadStatus({ thread }: { thread: CommentThread }) {
+  const state = useContext(LocalAgent)?.status(thread);
+  if (!state) return null;
+  return <div role="status" className="flex items-center gap-2 px-4 pb-2 text-xs text-text-secondary">
+    {state === 'unconfirmed' ? 'Delivery unconfirmed. Check the agent before sending again.'
+      : <AgentProgress queued={state === 'queued'}>{state === 'sending' ? 'Sending to workspace agent…' : undefined}</AgentProgress>}
+    <OpenAgent />
   </div>;
 }

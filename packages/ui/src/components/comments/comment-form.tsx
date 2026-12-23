@@ -12,6 +12,7 @@ interface CommentFormProps {
   lineLabel?: string;
   draftKey?: string;
   agentTarget?: LocalTarget;
+  agentShortcut?: boolean;
   focusRequest?: object;
 }
 
@@ -50,6 +51,7 @@ export function CommentForm(props: CommentFormProps) {
       textareaRef={textareaRef}
       saving={saving}
       agentBusy={agent?.busy}
+      agentShortcut={props.agentShortcut}
       onSendToAgent={send}
       placeholder={props.placeholder}
       submitLabel={props.submitLabel}
@@ -77,7 +79,7 @@ interface CommentEditorProps extends Omit<CommentFormProps, 'draftKey' | 'focusR
 
 export function CommentEditor({
   body, onChange, onCancel, onSubmit, lineLabel, textareaRef, autoFocus, ariaLabel, maxLength, submitDisabled, children,
-  onSendToAgent, saving, agentBusy,
+  onSendToAgent, saving, agentBusy, agentShortcut,
   placeholder = 'Leave a comment', submitLabel = 'Comment',
 }: CommentEditorProps) {
   const handleSubmit = () => {
@@ -91,7 +93,11 @@ export function CommentEditor({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      handleSubmit();
+      if (agentShortcut) {
+        if (!saving && !agentBusy && body.trim()) onSendToAgent?.(body.trim());
+      } else {
+        handleSubmit();
+      }
       return;
     }
     if (e.key === 'Escape') {
@@ -139,7 +145,7 @@ export function CommentEditor({
         >
           {submitLabel}
         </button>
-        {onSendToAgent && <button className={primaryActionClass} disabled={agentBusy || !body.trim()}
+        {onSendToAgent && <button className={primaryActionClass} disabled={saving || agentBusy || !body.trim()}
           onClick={() => onSendToAgent(body.trim())}>
           {saving ? 'Sending…' : 'Send to agent'}
         </button>}
