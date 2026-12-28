@@ -9,6 +9,7 @@ interface CommentBubbleProps {
   comment: Comment;
   onEdit?: (body: string) => void;
   onDelete?: () => void;
+  onReplyToAgent?: () => void;
 }
 
 export function formatRelativeTime(dateStr: string): string {
@@ -61,7 +62,8 @@ function AuthorAvatar(props: CommentAuthor) {
   );
 }
 
-export function CommentCard({ author, header, children }: {
+export function CommentCard({ author, header, children, onReplyToAgent }: {
+  onReplyToAgent?: () => void;
   author: CommentAuthor;
   header: React.ReactNode;
   children: React.ReactNode;
@@ -73,7 +75,10 @@ export function CommentCard({ author, header, children }: {
       <span className="text-xs font-semibold text-text">{author.name}</span>
       {header}
     </div>
-    <div className="pl-7 text-sm text-text">{children}</div>
+    <div className="pl-7 text-sm text-text">
+      {children}
+      {onReplyToAgent && <button className="mt-2 rounded-md border border-accent/30 bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10" onClick={onReplyToAgent}>Reply to agent</button>}
+    </div>
   </div>;
 }
 
@@ -125,6 +130,7 @@ export function CommentBubble(props: CommentBubbleProps) {
     <div className="px-1.5 py-1 first:pt-1.5 last:pb-1.5 group">
       <CommentCard
         author={comment.author}
+        onReplyToAgent={props.onReplyToAgent}
         header={<>
           {comment.author.type === 'agent' && (
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-medium">bot</span>
@@ -132,16 +138,18 @@ export function CommentBubble(props: CommentBubbleProps) {
           <span className="text-[11px] text-text-muted">{formatRelativeTime(comment.createdAt)}</span>
           {!isEditing && onEdit && onDelete && (
             <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-              <button
-                onClick={() => {
-                  skipInitialFocus.current = false;
-                  setEditDraft({ body: comment.body });
-                }}
-                className="text-text-muted hover:text-text cursor-pointer"
-                title="Edit comment"
-              >
-                <PencilIcon className="w-3.5 h-3.5" />
-              </button>
+              {comment.author.type === 'user' && (
+                <button
+                  onClick={() => {
+                    skipInitialFocus.current = false;
+                    setEditDraft({ body: comment.body });
+                  }}
+                  className="text-text-muted hover:text-text cursor-pointer"
+                  title="Edit comment"
+                >
+                  <PencilIcon className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 onClick={onDelete}
                 className="text-text-muted hover:text-deleted cursor-pointer"

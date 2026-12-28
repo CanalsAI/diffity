@@ -92,6 +92,7 @@ export function GeneralComments(props: GeneralCommentsProps) {
                   setShowForm(false);
                 }}
                 onCancel={() => setShowForm(false)}
+                agentTarget={{ filePath: GENERAL_THREAD_FILE_PATH, side: 'new', startLine: 0, endLine: 0 }}
                 placeholder="Leave a general comment..."
                 submitLabel="Comment"
               />

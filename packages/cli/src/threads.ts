@@ -144,7 +144,7 @@ export function createThread(
     updatedAt: now,
     comments: [{
       id: commentId,
-      author,
+      author: { name: author.name, type: author.type },
       body: cleanBody,
       createdAt: now,
     }],
