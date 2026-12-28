@@ -52,8 +52,36 @@ test('agent retries preserve private edits and selection across restarts and rev
   const next = startReview(review, head, 2);
   assert.equal(recordFinding(next.id, finding), id);
 
-  assert.deepEqual(reviewDrafts(pr, review.revision).drafts, [{ ...draft, body: 'Edited', status: 'dismissed', version: 2 }]);
+  assert.deepEqual(reviewDrafts(pr, review.revision).drafts, [{ ...draft, body: 'Edited', status: 'dismissed', restoreStatus: 'pending', version: 2 }]);
   assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
+});
+
+test('resuming a review with only hunk bounds restores the original snippet', () => {
+  const url = pr + '80';
+  const snapshot = { ...review, url };
+  const run = startReview(snapshot, head, 1);
+  getDb().prepare('UPDATE pr_review_runs SET ranges = ? WHERE id = ?')
+    .run('[{"path":"removed.ts","oldStart":1,"oldCount":2}]', run.id);
+
+  const resumed = startReview(snapshot, head, 1);
+  recordFinding(resumed.id, { body: 'Why?', anchor: { path: 'removed.ts', side: 'old', start: 2, end: 2 } });
+
+  assert.equal(resumed.id, run.id);
+  assert.equal(earlierDrafts(url, 'later')[0].anchor?.snippet, 'b');
+});
+
+test('dismissed drafts retain their selection across reloads', () => {
+  const url = pr + '81';
+  saveDraft(url, review.revision, { body: 'Manual', anchor: null });
+  const [draft] = reviewDrafts(url, review.revision).drafts;
+
+  saveDraft(url, review.revision, { ...draft, status: 'dismissed' });
+  closeDb();
+  const [dismissed] = reviewDrafts(url, review.revision).drafts;
+
+  assert.equal(dismissed.restoreStatus, 'included');
+  saveDraft(url, review.revision, { ...dismissed, status: dismissed.restoreStatus! });
+  assert.equal(reviewDrafts(url, review.revision).drafts[0].status, 'included');
 });
 
 test('only the active round accepts findings on the published side and hunk', () => {

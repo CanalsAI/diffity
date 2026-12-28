@@ -151,7 +151,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
       </span>}>
       <div className="break-words"><MarkdownContent content={draft.body} /></div>
       <fieldset disabled={busy || asking} className="mt-2 flex flex-wrap items-center gap-2">
-        {status === 'dismissed' ? <button className={secondary} onClick={() => submit('pending')}>Restore</button> : <>
+        {status === 'dismissed' ? <button className={secondary} onClick={() => submit(draft.restoreStatus ?? 'pending')}>Restore</button> : <>
           <button className={included ? secondary : primaryActionClass} onClick={() => submit(included ? 'pending' : 'included')}>
             {included ? 'Remove from review' : 'Add to review'}
           </button>

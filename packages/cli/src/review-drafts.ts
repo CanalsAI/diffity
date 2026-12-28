@@ -16,20 +16,27 @@ export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revi
   const db = getDb();
   const { url: pr, revision } = review;
   return db.transaction(() => {
-    const last = db.prepare('SELECT id, revision, round, ranges IS NULL AS complete FROM pr_review_runs WHERE pr = ? ORDER BY round DESC LIMIT 1').get(pr) as
-      (Pick<Run, 'id' | 'revision' | 'round'> & { complete: number }) | undefined;
+    const last = db.prepare(`SELECT id, revision, round, ranges IS NULL AS complete,
+      json_type(ranges, '$[0].new') IS NULL AND ranges != '[]' AS missingLines
+      FROM pr_review_runs WHERE pr = ? ORDER BY round DESC LIMIT 1`).get(pr) as
+      (Pick<Run, 'id' | 'revision' | 'round'> & { complete: number; missingLines: number }) | undefined;
     if (last && last.round >= round) {
       if (last.round !== round || last.revision !== revision) throw new Error('Start a new review round for this revision');
-      return { id: last.id, revision, complete: !!last.complete };
+      if (last.complete || !last.missingLines) return { id: last.id, revision, complete: !!last.complete };
     }
-    // Only the active run needs hunk text. Persist just the selected snippet with each finding.
-    db.prepare('UPDATE pr_review_runs SET ranges = NULL WHERE pr = ? AND ranges IS NOT NULL').run(pr);
     const ranges = parseDiff(review.patch).files.flatMap(file => file.hunks.map(
       ({ oldStart, oldCount, newStart, newCount, lines }) => ({
         path: file.status === 'deleted' ? file.oldPath : file.newPath, oldStart, oldCount, newStart, newCount,
         old: lines.filter(line => line.oldLineNumber !== null).map(line => line.content),
         new: lines.filter(line => line.newLineNumber !== null).map(line => line.content),
       })));
+    if (last?.round === round) {
+      // Older runs stored only hunk bounds. Resume with the matching patch's line content.
+      db.prepare('UPDATE pr_review_runs SET ranges = ? WHERE id = ?').run(JSON.stringify(ranges), last.id);
+      return { id: last.id, revision, complete: false };
+    }
+    // Only the active run needs hunk text. Persist just the selected snippet with each finding.
+    db.prepare('UPDATE pr_review_runs SET ranges = NULL WHERE pr = ? AND ranges IS NOT NULL').run(pr);
     const id = randomUUID();
     db.prepare('INSERT INTO pr_review_runs (id, pr, head, revision, round, ranges) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, pr, head, revision, round, JSON.stringify(ranges));
@@ -96,7 +103,7 @@ export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
     .get(pr, revision) as { round: number; complete: number } | undefined;
   const earlierCount = db.prepare('SELECT count(*) FROM pr_review_drafts WHERE pr = ? AND revision != ?')
     .pluck().get(pr, revision) as number;
-  const rows = db.prepare(`SELECT id, source, json_remove(anchor, '$.snippet') AS anchor, body, status, version
+  const rows = db.prepare(`SELECT id, source, json_remove(anchor, '$.snippet') AS anchor, body, status, restore_status AS restoreStatus, version
     FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid`)
     .all(pr, revision) as (Omit<ReviewDraft, 'anchor'> & { anchor: string | null })[];
   return {
@@ -118,8 +125,10 @@ export function saveDraft(pr: string, revision: string, input: Pick<EarlierDraft
   if (!('id' in input)) return insert(pr, revision, 'user', input.body, checkAnchor(input.anchor), input.anchor?.snippet);
   const { status, version, id } = input;
   if (!['pending', 'included', 'dismissed'].includes(status)) throw new Error('Invalid review status');
-  const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?, status = ?, version = version + 1
-    WHERE pr = ? AND revision = ? AND id = ? AND version = ?`).run(checkBody(input.body), status, pr, revision, id, version);
+  const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?,
+    restore_status = CASE WHEN ? = 'dismissed' THEN coalesce(restore_status, status) END,
+    status = ?, version = version + 1 WHERE pr = ? AND revision = ? AND id = ? AND version = ?`)
+    .run(checkBody(input.body), status, status, pr, revision, id, version);
   if (!result.changes) throw new Error('This draft changed. Check the latest version before saving.');
   return id;
 }

@@ -366,11 +366,27 @@ function ReviewDiff({ review, viewport, banner, reviewing, hidden }: {
       setSearchParams(params, { replace: true, preventScrollReset: true });
     }
   }
-  const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
+  const { sidebarProps, viewProps, search, showHelp, setShowHelp, setCollapsedFiles, manuallyToggledRef } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
     filesWithComments: commentCounts,
   });
   const { reviewedFiles } = sidebarProps;
+  const previousComments = useRef(commentCounts);
+  useEffect(() => {
+    const before = previousComments.current;
+    previousComments.current = commentCounts;
+    if (!reviewing || !autoCollapse || before === commentCounts) return;
+    // Drafts arrive after the initial auto-collapse. Respect files closed by the reviewer.
+    const arrived = [...commentCounts.keys()].filter(path =>
+      !before.has(path) && !reviewedFiles.has(path) && !manuallyToggledRef.current.has(path));
+    if (!arrived.length) return;
+    setCollapsedFiles(prev => {
+      if (!arrived.some(path => prev.has(path))) return prev;
+      const next = new Set(prev);
+      for (const path of arrived) next.delete(path);
+      return next;
+    });
+  }, [reviewing, autoCollapse, commentCounts, reviewedFiles, manuallyToggledRef, setCollapsedFiles]);
   useEffect(() => {
     try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
   }, [viewedKey, revision, reviewedFiles]);

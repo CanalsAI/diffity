@@ -11,6 +11,7 @@ export interface ReviewDraft {
   anchor: ReviewAnchor | null;
   body: string;
   status: 'pending' | 'included' | 'dismissed';
+  restoreStatus?: 'pending' | 'included' | null;
   version: number;
 }
 
