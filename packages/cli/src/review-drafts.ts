@@ -11,7 +11,7 @@ export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revi
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('Expected a positive review round');
   const db = getDb();
   const { url: pr, revision } = review;
-  return db.transaction(() => {
+  const run = db.transaction(() => {
     const last = db.prepare('SELECT * FROM pr_review_runs WHERE pr = ? ORDER BY round DESC LIMIT 1').get(pr) as Run | undefined;
     if (last && last.round >= round) {
       if (last.round !== round || last.revision !== revision) throw new Error('Start a new review round for this revision');
@@ -22,11 +22,16 @@ export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revi
       ({ oldStart, oldCount, newStart, newCount }) => ({
         path: file.status === 'deleted' ? file.oldPath : file.newPath, oldStart, oldCount, newStart, newCount,
       })));
+    db.prepare('UPDATE pr_review_runs SET ranges = NULL WHERE pr = ? AND ranges IS NOT NULL').run(pr);
     const id = randomUUID();
     db.prepare('INSERT INTO pr_review_runs (id, pr, head, revision, round, ranges) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, pr, head, revision, round, JSON.stringify(ranges));
     return { id, revision, complete: false };
   }).immediate();
+  const findings = run.complete ? [] : reviewDrafts(pr, revision).drafts
+    .filter(draft => draft.source === 'agent')
+    .map(({ anchor, body, status }) => ({ anchor, body, status }));
+  return { ...run, findings };
 }
 
 function checkBody(body: string) {

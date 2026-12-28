@@ -46,7 +46,9 @@ test('agent retries preserve private edits and selection across restarts and rev
   saveDraft(pr, review.revision, { ...draft, body: 'Edited', status: 'dismissed' });
   closeDb();
 
-  assert.equal(startReview(review, head, 1).id, run.id);
+  const resumed = startReview(review, head, 1);
+  assert.equal(resumed.id, run.id);
+  assert.deepEqual(resumed.findings, [{ anchor: finding.anchor, body: 'Edited', status: 'dismissed' }]);
   assert.equal(recordFinding(run.id, finding), id);
   completeReview(run.id);
   const next = startReview(review, head, 2);
@@ -54,6 +56,19 @@ test('agent retries preserve private edits and selection across restarts and rev
 
   assert.deepEqual(reviewDrafts(pr, review.revision).drafts, [{ ...draft, body: 'Edited', status: 'dismissed', version: 2 }]);
   assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
+});
+
+test('a new revision retires the previous run and starts without its findings', () => {
+  const url = pr + '9';
+  const first = startReview({ ...review, url }, head, 1);
+  recordFinding(first.id, { body: 'Old finding' });
+  const revision = '2'.repeat(64);
+  saveDraft(url, revision, { body: 'Private note', anchor: null });
+
+  const next = startReview({ ...review, url, revision }, head, 2);
+
+  assert.deepEqual(next.findings, []);
+  assert.equal(reviewDrafts(url, review.revision).run?.complete, true);
 });
 
 test('only the active round accepts findings on the published side and hunk', () => {
