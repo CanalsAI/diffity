@@ -1,5 +1,5 @@
 import { indexLines, needsBaseForRange, placeThreads } from '../../lib/comment-anchors';
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { DiffHunk } from '@diffity/parser';
@@ -70,7 +70,7 @@ interface FileBlockProps extends FileFrameProps {
   commentActions: CommentActions;
   onAddThread: CommentActions['addThread'];
   pendingSelection: LineSelection | null;
-  onPendingSelectionChange: (selection: LineSelection | null) => void;
+  onPendingSelectionChange: Dispatch<SetStateAction<LineSelection | null>>;
 }
 
 interface GapExpansion {
@@ -166,8 +166,8 @@ export function FileBlock(props: FileBlockProps) {
   const handleCommentClick = commentsEnabled ? handleCommentClickFn : undefined;
 
   const handleCancelPending = useCallback(() => {
-    onPendingSelectionChange(null);
-  }, [onPendingSelectionChange]);
+    onPendingSelectionChange(current => current === selection ? null : current);
+  }, [onPendingSelectionChange, selection]);
 
   const isLineSelected = useCallback((line: number, side: CommentSide) => {
     if (isLineInSelection(line, side)) {
