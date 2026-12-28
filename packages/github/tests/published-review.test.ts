@@ -8,7 +8,7 @@ function page<T>(nodes: T[], endCursor: string | null = null) {
 
 const revision = { headRefOid: 'head', baseRefOid: 'base' };
 const initial = {
-  ...revision, url: 'https://github.com/org/repo/pull/1', title: 'Title', headRefName: 'feature', changedFiles: 1,
+  ...revision, viewerDidAuthor: false, url: 'https://github.com/org/repo/pull/1', title: 'Title', headRefName: 'feature', changedFiles: 1,
   comments: page([]), reviews: page([]), reviewThreads: page([]),
 };
 const response = (pullRequest: object) => JSON.stringify({ data: { repository: { pullRequest } } });
@@ -20,6 +20,7 @@ test('starts the patch with the PR details and accepts an unchanged patch', asyn
   const read = async (...args: string[]) => {
     if (args[0] === 'graphql') {
       if (!args[2].includes('changedFiles')) return response(revision);
+      assert.match(args[2], /headRefName viewerDidAuthor/);
       fetchingDetails = true;
       await Promise.resolve();
       fetchingDetails = false;
@@ -36,6 +37,7 @@ test('starts the patch with the PR details and accepts an unchanged patch', asyn
 
   const review = await getPublishedReview('org', 'repo', 1, read);
 
+  assert.equal(review.viewerDidAuthor, false);
   assert.equal(review.patch, 'old patch\n\nsecond hunk');
 });
 

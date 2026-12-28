@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
 import { startReview, recordFinding, completeReview, reviewDrafts, saveDraft } from '../src/review-drafts.js';
 import { closeDb, getDb } from '../src/db.js';
-import { answerRequest, createRequest, getAnswers, publishSuggestion } from '../src/pr-requests.js';
+import { answerRequest, createRequest, getAnswers, publishSuggestion, readRequest } from '../src/pr-requests.js';
 
 const cwd = process.cwd();
 const previousHome = process.env.DIFFITY_HOME;
@@ -95,6 +95,24 @@ test('manual comments are included by default and scoped to the exact PR and pat
   assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
   assert.throws(() => saveDraft(url, 'stale', draft), /changed/);
   assert.deepEqual(reviewDrafts(url, 'stale').drafts, []);
+});
+
+test('private reviewer questions keep finding context and answers separate from the draft', () => {
+  const url = pr + '4';
+  const id = saveDraft(url, review.revision, { body: 'My proposal', anchor: null });
+  const selection = { path: '__general__', side: 'new' as const, start: 0, end: 0, snippet: '',
+    revision: review.revision, reviewer: { finding: { id, body: 'My proposal' } } };
+
+  const request = createRequest(url, head, { instructions: 'Is this accurate?', selection }, review.revision);
+  const question = readRequest(request.id, '424');
+  answerRequest(request.id, '1', 'Private response', 'Not a public reply');
+
+  assert.deepEqual(question.threads[0].thread.selection, selection);
+  const [answer] = getAnswers(url, head, false, review.revision);
+  assert.equal(answer.summary, 'Private response');
+  assert.equal(answer.suggestion, null);
+  assert.equal(reviewDrafts(url, review.revision).drafts[0].body, 'My proposal');
+  assert.deepEqual(getAnswers(url, head, false, 'stale'), []);
 });
 
 test('reports request age using the database clock for polling backoff', () => {

@@ -18,6 +18,20 @@ describe('published review diff', () => {
     expect(conversation).toEqual([]);
   });
 
+  it('counts active private drafts alongside public threads on the correct side', () => {
+    const draft = { id: '1', source: 'agent' as const, body: 'Question', status: 'pending' as const, version: 1,
+      anchor: { path: 'new.ts', side: 'old' as const, start: 3, end: 3 } };
+    const dismissed = { ...draft, id: '2', status: 'dismissed' as const };
+    const general = { ...draft, id: '3', anchor: null };
+
+    const placed = placeThreads([file], [thread], [draft, dismissed, general]);
+
+    expect(placed.inlineDrafts.get(hunk.lines[0])).toEqual([draft]);
+    expect(placed.commentCounts.get('new.ts')).toBe(2);
+    expect(placed.generalDrafts).toEqual([general]);
+    expect(placed.dismissed).toEqual([dismissed]);
+  });
+
   it('keeps file-level threads on a binary file and counts only open threads', () => {
     const path = 'logo.png';
     const files = parseDiff('diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ').files;

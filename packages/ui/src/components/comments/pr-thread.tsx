@@ -1,3 +1,4 @@
+import { DraftsUrl } from './review-drafts';
 import { AgentAnswers } from './pr-agent-review';
 import { canReply, conversationVersion } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
@@ -86,7 +87,8 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
   const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
-  const onQuote = canReply(thread)
+  const reviewing = !!useContext(DraftsUrl);
+  const onQuote = !reviewing && canReply(thread)
     ? (text: string) => setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')
     : undefined;
   const first = thread.comments[0];
@@ -118,7 +120,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
       {open && <>{hunkTheme && thread.path && <div className="border-t border-border px-4 py-2 font-mono text-xs">{thread.path}
         {thread.hunk && <OriginalHunk theme={hunkTheme} path={thread.path} patch={thread.hunk} />}</div>}
       {thread.comments.map((c, i) => {
-        const actions = c.actions;
+        const actions = reviewing ? undefined : c.actions;
         const active = change?.comment === actions?.id ? change : null;
         return <div key={actions?.id ?? i} className="space-y-2 border-t border-border px-4 py-3">
           <header className="flex items-center gap-2 text-sm">
@@ -145,7 +147,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         </div>;
       })}
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
-        <div className="w-full"><PrActions thread={thread} quote={quote} setQuote={setQuote} /></div>
+        {!reviewing && <div className="w-full"><PrActions thread={thread} quote={quote} setQuote={setQuote} /></div>}
         <a href={thread.url} target="_blank" rel="noreferrer" className="ml-auto text-xs text-accent hover:underline">View on GitHub</a>
       </footer></>}
     </details>

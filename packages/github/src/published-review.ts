@@ -107,6 +107,7 @@ const fields = {
 };
 interface Connections { comments: Page<Entry>; reviews: Page<Review>; reviewThreads: Page<Thread> }
 interface Pull extends Connections {
+  viewerDidAuthor: boolean;
   url: string; title: string; changedFiles: number; headRefName: string; headRefOid: string; baseRefOid: string;
 }
 
@@ -142,7 +143,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   const revisions = 'baseRefOid headRefOid';
   const observedAt = Date.now();
   const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
-  const details = pull<Pull>([revisions, 'url title changedFiles headRefName',
+  const details = pull<Pull>([revisions, 'url title changedFiles headRefName viewerDidAuthor',
     connection('comments'), connection('reviews'), connection('reviewThreads')].join(' '));
   const [snapshot, early] = await Promise.all([details, knownPatch ? null : readPatch(endpoint, read, details)]);
   function all<K extends keyof Connections, T>(name: K, page: Page<T>) {
@@ -190,7 +191,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     const content = JSON.stringify(thread.comments, ['author', 'body', 'own', 'at']);
     thread.version = createHash('sha256').update(content).digest('hex');
   }
-  const review = { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
+  const review = { viewerDidAuthor: snapshot.viewerDidAuthor, url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
     head: snapshot.headRefOid, base: snapshot.baseRefOid,
     threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
   if (diff === null) return { ...review, patch: null, revision: null };

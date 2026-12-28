@@ -5,6 +5,7 @@ import { addressReview, bulkTargetKey, bulkThreads, completedReviewRequests, age
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
+  viewerDidAuthor: true,
   url: 'https://github.com/org/repo/pull/1', title: 'Feature', branch: 'feature', fileCount: 1,
   base: 'b', head: 'a', revision: 'a', patch: '', threads: [],
 };
@@ -96,6 +97,27 @@ it('sends selected lines as their own private request', async () => {
 
   await addressReview(review, { ...selection, snippet: 'ä'.repeat(5000) }, 'Why?');
   expect(parent.postMessage.mock.calls[2][0]).toMatchObject({ request: 'question', message: '' });
+});
+
+it('keeps reviewer questions off the author channel even on older hosts', async () => {
+  const { host, parent, browser } = workspace();
+  const selection = { file: 'a.ts', path: 'a.ts', side: 'new' as const, start: 1, end: 1, snippet: 'return;',
+    reviewer: { finding: { id: 'one', body: 'Early return' } } };
+  const save = vi.fn(async () => Response.json({ id: 'question' }));
+  vi.stubGlobal('fetch', save);
+
+  await expect(addressReview(review, selection, 'Why?')).rejects.toThrow(/supported workspace/);
+  expect(save).not.toHaveBeenCalled();
+  expect(parent.postMessage).not.toHaveBeenCalled();
+
+  location.search += '&reviewDrafts=1&reviewerAgent=1';
+  parent.postMessage.mockImplementation(({ requestId }) => {
+    const data = { source: 'diffity-host', kind: 'reviewer-agent-result', requestId, status: 'sent' };
+    browser.dispatchEvent(Object.assign(new Event('message'), { source: parent, origin: host, data }));
+  });
+  await addressReview(review, selection, 'Why?');
+
+  expect(parent.postMessage.mock.calls[0][0].kind).toBe('reviewer-agent-request');
 });
 
 it('addresses open human and Bugbot threads but skips general, own, resolved and outdated comments', () => {

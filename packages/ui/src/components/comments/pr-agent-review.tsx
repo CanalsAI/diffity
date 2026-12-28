@@ -28,7 +28,8 @@ type StaleReason = 'refreshing' | 'revision' | 'failed' | null;
 export const ReviewStale = createContext<StaleReason>(null);
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
 
-export function AgentReview({ review, hidden, stale, onAnswered, children }: {
+export function AgentReview({ review, hidden, stale, onAnswered, children, reviewing }: {
+  reviewing: boolean;
   review: PublishedReview; hidden: boolean; stale: StaleReason; onAnswered: () => void; children: ReactNode;
 }) {
   const enabled = reviewDraftsEnabled();
@@ -110,7 +111,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
 
   return <AgentAnswers.Provider value={enabled && loadingAnswers ? undefined : answers}>
     <ReviewStale value={stale}>{children}</ReviewStale>
-    <AgentInstructionsDialog draft={draft} head={enabled && !hidden ? review.head : undefined} pr={review.url}
+    <AgentInstructionsDialog draft={draft} head={enabled && !hidden && !reviewing ? review.head : undefined} pr={review.url}
       target={target} count={threads.length} waiting={waiting} blocked={blocked} pending={isPending || sendingThread}
       error={error} onSend={sendAll} reset={reset} />
   </AgentAnswers.Provider>;
