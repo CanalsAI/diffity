@@ -1,5 +1,5 @@
 import { parsePublishedPr, PublishedRevisions } from './published-pr.js';
-import { earlierDrafts, reviewDrafts, saveDraft } from './review-drafts.js';
+import { reviewDrafts, saveDraft } from './review-drafts.js';
 import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, publishSuggestion } from './pr-requests.js';
 import {
   createServer,
@@ -500,11 +500,6 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             const current = publishedRevisions.get(pr);
             if (current?.revision !== drafts) {
               sendError(res, 409, 'Refresh the PR to load drafts for its latest revision.');
-              return;
-            }
-            if (url.searchParams.has('earlier')) {
-              if (write) sendError(res, 405, 'Earlier drafts are read-only');
-              else sendJson(res, earlierDrafts(current.url, drafts));
               return;
             }
             try {
