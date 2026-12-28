@@ -1,7 +1,7 @@
 import { LocalAgent, type LocalTarget } from './local-agent';
 import { SendToAgent } from './agent-actions';
 import { useRef, useEffect, useContext, useState } from 'react';
-import { useCommentDraftState } from './comment-drafts';
+import { CommentDraftContext, useCommentDraftState } from './comment-drafts';
 
 interface CommentFormProps {
   onSubmit: (body: string) => void;
@@ -19,6 +19,7 @@ interface CommentFormProps {
 export function CommentForm(props: CommentFormProps) {
   const { onSubmit, onCancel, autoFocus = true, draftKey, focusRequest, agentTarget } = props;
   const agent = useContext(LocalAgent);
+  const drafts = useContext(CommentDraftContext);
   const [saving, setSaving] = useState(false);
   const [draft, setDraft, restored] = useCommentDraftState<{ body: string; focusRequest?: object } | null>(draftKey, null);
   const body = draft?.body ?? '';
@@ -42,7 +43,13 @@ export function CommentForm(props: CommentFormProps) {
   const send = agent && agentTarget && !('id' in agentTarget && agent.status(agentTarget))
     ? async (text: string) => {
       setSaving(true);
-      await agent.ask(agentTarget, text, () => { setDraft(null); onCancel(); });
+      await agent.ask(agentTarget, text, () => {
+        // The editor may have remounted with newer text while the save was in flight.
+        const current = draftKey && drafts ? drafts.get(draftKey) as typeof draft | undefined : draft;
+        if (current?.body !== body) return;
+        setDraft(null);
+        onCancel();
+      });
       setSaving(false);
     } : undefined;
 

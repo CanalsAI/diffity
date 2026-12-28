@@ -166,7 +166,9 @@ export function FileBlock(props: FileBlockProps) {
   const handleCommentClick = commentsEnabled ? handleCommentClickFn : undefined;
 
   const handleCancelPending = useCallback(() => {
-    onPendingSelectionChange(current => current === selection ? null : current);
+    onPendingSelectionChange(current =>
+      current && selection && current.filePath === selection.filePath && current.side === selection.side &&
+      current.startLine === selection.startLine && current.endLine === selection.endLine ? null : current);
   }, [onPendingSelectionChange, selection]);
 
   const isLineSelected = useCallback((line: number, side: CommentSide) => {
