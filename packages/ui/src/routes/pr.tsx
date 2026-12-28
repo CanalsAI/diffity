@@ -1,4 +1,4 @@
-import { DraftCard, DraftsUrl, Discussion, useReviewDrafts, type LineReceipt } from '../components/comments/review-drafts';
+import { DraftCard, DraftsUrl, Discussion, EarlierDrafts, useReviewDrafts, type LineReceipt } from '../components/comments/review-drafts';
 import { AgentReview, AgentAnswers, type Answer } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
@@ -430,6 +430,7 @@ function ReviewDiff({ review, viewport, banner, reviewing, hidden }: {
           {reviewing && <span className="ml-auto text-xs font-medium text-text-secondary">
             {data?.run && (data.run.complete ? 'Agent finished · ' : 'Agent reviewing… · ')}
             Private review{data && ' · ' + data.drafts.filter(d => d.status === 'included').length + ' included'}
+            {!!data?.earlierCount && <> · {data.earlierCount} earlier</>}
           </span>}
         </summary>
         {openedConversation && <div className="space-y-2 px-4 pb-3">
@@ -447,6 +448,7 @@ function ReviewDiff({ review, viewport, banner, reviewing, hidden }: {
             <summary className="cursor-pointer text-sm">Dismissed drafts ({dismissed.length})</summary>
             {dismissed.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}
           </details>}
+          {!!data?.earlierCount && <EarlierDrafts count={data.earlierCount} />}
           {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
           {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
             <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>

@@ -1,9 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { parseDiff } from '@diffity/parser';
-import type { PublishedReview, ReviewAnchor, ReviewDraft, ReviewDrafts } from '@diffity/github';
+import type { EarlierDraft, PublishedReview, ReviewAnchor, ReviewDraft, ReviewDrafts } from '@diffity/github';
 import { getDb } from './db.js';
 
-type Range = { path: string; oldStart: number; oldCount: number; newStart: number; newCount: number };
+type Range = {
+  path: string;
+  oldStart: number; oldCount: number; old?: string[];
+  newStart: number; newCount: number; new?: string[];
+};
 type Run = { id: string; pr: string; revision: string; round: number; ranges: string | null };
 
 export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revision' | 'patch'>, head: string, round: number) {
@@ -12,16 +16,27 @@ export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revi
   const db = getDb();
   const { url: pr, revision } = review;
   return db.transaction(() => {
-    const last = db.prepare('SELECT * FROM pr_review_runs WHERE pr = ? ORDER BY round DESC LIMIT 1').get(pr) as Run | undefined;
+    const last = db.prepare(`SELECT id, revision, round, ranges IS NULL AS complete,
+      json_type(ranges, '$[0].new') IS NULL AND ranges != '[]' AS missingLines
+      FROM pr_review_runs WHERE pr = ? ORDER BY round DESC LIMIT 1`).get(pr) as
+      (Pick<Run, 'id' | 'revision' | 'round'> & { complete: number; missingLines: number }) | undefined;
     if (last && last.round >= round) {
       if (last.round !== round || last.revision !== revision) throw new Error('Start a new review round for this revision');
-      return { id: last.id, revision, complete: last.ranges === null };
+      if (last.complete || !last.missingLines) return { id: last.id, revision, complete: !!last.complete };
     }
-    // Validate later CLI writes against this patch, even on a detached or older checkout.
     const ranges = parseDiff(review.patch).files.flatMap(file => file.hunks.map(
-      ({ oldStart, oldCount, newStart, newCount }) => ({
+      ({ oldStart, oldCount, newStart, newCount, lines }) => ({
         path: file.status === 'deleted' ? file.oldPath : file.newPath, oldStart, oldCount, newStart, newCount,
+        old: lines.filter(line => line.oldLineNumber !== null).map(line => line.content),
+        new: lines.filter(line => line.newLineNumber !== null).map(line => line.content),
       })));
+    if (last?.round === round) {
+      // Older runs stored only hunk bounds. Resume with the matching patch's line content.
+      db.prepare('UPDATE pr_review_runs SET ranges = ? WHERE id = ?').run(JSON.stringify(ranges), last.id);
+      return { id: last.id, revision, complete: false };
+    }
+    // Only the active run needs hunk text. Persist just the selected snippet with each finding.
+    db.prepare('UPDATE pr_review_runs SET ranges = NULL WHERE pr = ? AND ranges IS NOT NULL').run(pr);
     const id = randomUUID();
     db.prepare('INSERT INTO pr_review_runs (id, pr, head, revision, round, ranges) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, pr, head, revision, round, JSON.stringify(ranges));
@@ -44,7 +59,7 @@ function checkAnchor(anchor?: ReviewAnchor | null) {
   return { path, side, start, end };
 }
 
-function insert(pr: string, revision: string, source: ReviewDraft['source'], text: string, anchor: ReviewAnchor | null) {
+function insert(pr: string, revision: string, source: ReviewDraft['source'], text: string, anchor: ReviewAnchor | null, snippet?: string) {
   const body = checkBody(text);
   // Retry the same finding without overwriting edits or reintroducing dismissed drafts.
   const id = source === 'agent'
@@ -52,7 +67,8 @@ function insert(pr: string, revision: string, source: ReviewDraft['source'], tex
     : randomUUID();
   getDb().prepare(`INSERT INTO pr_review_drafts (id, pr, revision, source, anchor, body, status)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-    .run(id, pr, revision, source, anchor && JSON.stringify(anchor), body, source === 'agent' ? 'pending' : 'included');
+    .run(id, pr, revision, source, anchor && JSON.stringify({ ...anchor,
+      snippet: typeof snippet === 'string' ? snippet.slice(0, 4096) : undefined }), body, source === 'agent' ? 'pending' : 'included');
   return id;
 }
 
@@ -63,14 +79,16 @@ export function recordFinding(id: string, finding: { body: string; anchor?: Revi
       round = (SELECT max(round) FROM pr_review_runs WHERE pr = r.pr)`).get(id) as Run | undefined;
     if (!run?.ranges) throw new Error('Review is complete, superseded or missing in this checkout');
     const anchor = checkAnchor(finding.anchor);
+    let snippet;
     if (anchor) {
       const ranges: Range[] = JSON.parse(run.ranges);
       const { path, side, start, end } = anchor;
-      if (!ranges.some(r => r.path === path && start >= r[`${side}Start`] && end < r[`${side}Start`] + r[`${side}Count`])) {
-        throw new Error('Choose lines within one hunk of the published diff');
-      }
+      const hunk = ranges.find(r => r.path === path && start >= r[`${side}Start`] && end < r[`${side}Start`] + r[`${side}Count`]);
+      if (!hunk) throw new Error('Choose lines within one hunk of the published diff');
+      const offset = hunk[`${side}Start`];
+      snippet = hunk[side]?.slice(start - offset, end - offset + 1).join('\n');
     }
-    return insert(run.pr, run.revision, 'agent', finding.body, anchor);
+    return insert(run.pr, run.revision, 'agent', finding.body, anchor, snippet);
   }).immediate();
 }
 
@@ -83,16 +101,28 @@ export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
   const db = getDb();
   const run = db.prepare('SELECT round, ranges IS NULL AS complete FROM pr_review_runs WHERE pr = ? AND revision = ? ORDER BY round DESC LIMIT 1')
     .get(pr, revision) as { round: number; complete: number } | undefined;
-  const rows = db.prepare('SELECT id, source, anchor, body, status, restore_status AS restoreStatus, version FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid')
+  const earlierCount = db.prepare('SELECT count(*) FROM pr_review_drafts WHERE pr = ? AND revision != ?')
+    .pluck().get(pr, revision) as number;
+  const rows = db.prepare(`SELECT id, source, json_remove(anchor, '$.snippet') AS anchor, body, status, restore_status AS restoreStatus, version
+    FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid`)
     .all(pr, revision) as (Omit<ReviewDraft, 'anchor'> & { anchor: string | null })[];
   return {
+    earlierCount,
     run: run && { round: run.round, complete: !!run.complete },
     drafts: rows.map(row => ({ ...row, anchor: row.anchor && JSON.parse(row.anchor) })),
   };
 }
 
-export function saveDraft(pr: string, revision: string, input: Pick<ReviewDraft, 'body' | 'anchor'> | Omit<ReviewDraft, 'source' | 'anchor'>) {
-  if (!('id' in input)) return insert(pr, revision, 'user', input.body, checkAnchor(input.anchor));
+export function earlierDrafts(pr: string, revision: string): EarlierDraft[] {
+  const rows = getDb().prepare(`SELECT id, source, anchor, body, status,
+    (SELECT head FROM pr_review_runs WHERE pr = d.pr AND revision = d.revision LIMIT 1) AS head
+    FROM pr_review_drafts d WHERE pr = ? AND revision != ? ORDER BY rowid DESC`)
+    .all(pr, revision) as (Omit<EarlierDraft, 'anchor'> & { anchor: string | null })[];
+  return rows.map(row => ({ ...row, anchor: row.anchor && JSON.parse(row.anchor) }));
+}
+
+export function saveDraft(pr: string, revision: string, input: Pick<EarlierDraft, 'body' | 'anchor'> | Omit<ReviewDraft, 'source' | 'anchor'>) {
+  if (!('id' in input)) return insert(pr, revision, 'user', input.body, checkAnchor(input.anchor), input.anchor?.snippet);
   const { status, version, id } = input;
   if (!['pending', 'included', 'dismissed'].includes(status)) throw new Error('Invalid review status');
   const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?,

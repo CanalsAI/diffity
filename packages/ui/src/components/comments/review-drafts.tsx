@@ -1,6 +1,6 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useState } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { PublishedReview, ReviewDraft, ReviewDrafts } from '@diffity/github';
+import type { EarlierDraft, PublishedReview, ReviewDraft, ReviewDrafts } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { primaryActionClass } from './agent-actions';
 import { CommentCard } from './comment-bubble';
@@ -23,6 +23,32 @@ export function useReviewDrafts(review: PublishedReview, enabled: boolean, hidde
     refetchInterval: ({ state }) => state.data?.run && !state.data.run.complete ? 1000 : 5000,
   });
   return { url: enabled ? url : null, data: enabled ? data : undefined, error: enabled && error };
+}
+
+export function EarlierDrafts({ count }: { count: number }) {
+  const [open, setOpen] = useState(false);
+  const url = useContext(DraftsUrl) + '&earlier=1';
+  const { data, error } = useQuery({
+    queryKey: [url, count], enabled: open,
+    queryFn: ({ signal }) => apiFetch<EarlierDraft[]>(url, { signal }),
+  });
+  return <details className="space-y-2" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer text-sm">Drafts from earlier revisions ({count})</summary>
+    {open && <>
+      <p className="text-xs text-text-secondary">The PR changed. These drafts are read-only and excluded from this review.</p>
+      {error ? <p role="alert">{error.message}</p> : !data ? <p role="status">Loading drafts…</p>
+        : data.map(({ id, source, head, anchor, body, status }) =>
+          <CommentCard key={id} author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
+            header={<span className="break-all text-xs text-text-secondary">
+              {head && head.slice(0, 7) + ' · '}
+              {anchor ? <>{anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.start !== anchor.end && '–' + anchor.end}</> : 'General'}
+              {status === 'dismissed' && ' · Dismissed'}
+            </span>}>
+            {anchor?.snippet && <pre className="mb-2 max-h-40 overflow-auto rounded bg-bg-secondary p-2 text-xs">{anchor.snippet}</pre>}
+            <MarkdownContent content={body} />
+          </CommentCard>)}
+    </>}
+  </details>;
 }
 
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
@@ -83,7 +109,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
     if (busy || client.isMutating({ mutationKey })) return;
     // Capture the version with the text before the write queues behind other drafts.
     const payload = draft ? { body, status, id: draft.id, version: draft.version }
-      : { body, anchor: lines && { path: lines.path, side: lines.side, start: lines.start, end: lines.end } };
+      : { body, anchor: lines && { path: lines.path, side: lines.side, start: lines.start, end: lines.end, snippet: lines.snippet } };
     save.mutate({ payload: JSON.stringify(payload), submitted: edit });
   }
   const error = save.error && <p role="alert" className="text-xs text-deleted">{save.error.message}</p>;
