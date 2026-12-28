@@ -1,5 +1,6 @@
 import { DraftCard, DraftsUrl, Discussion, EarlierDrafts, useReviewDrafts, type LineReceipt } from '../components/comments/review-drafts';
 import { AgentReview, AgentAnswers, type Answer } from '../components/comments/pr-agent-review';
+import { AgentProgress } from '../components/comments/agent-actions';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
 import { PrActions, PrivateConversation, ReviewContext, savedReceipt } from '../components/comments/pr-actions';
@@ -428,7 +429,10 @@ function ReviewDiff({ review, viewport, banner, reviewing, hidden }: {
           <ChevronDownIcon className="size-5 shrink-0 -rotate-90 group-open/conversation:rotate-0" />
           Conversation ({conversationCount})
           {reviewing && <span className="ml-auto text-xs font-medium text-text-secondary">
-            {data?.run && (data.run.complete ? 'Agent finished · ' : 'Agent reviewing… · ')}
+            {data?.run && <span role="status" className={data.run.complete ? undefined : 'text-accent'}>
+              {data.run.complete ? 'Agent finished' : <AgentProgress>Agent reviewing…</AgentProgress>}
+            </span>}
+            {data?.run && ' · '}
             Private review{data && ' · ' + data.drafts.filter(d => d.status === 'included').length + ' included'}
             {!!data?.earlierCount && <> · {data.earlierCount} earlier</>}
           </span>}
