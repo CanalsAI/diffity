@@ -1,4 +1,5 @@
 import { detectRemote, getPublishedReview } from '@diffity/github';
+import { parsePublishedPr } from './published-pr.js';
 import { startReview, recordFinding, completeReview } from './review-drafts.js';
 import { readRequest, answerRequest } from './pr-requests.js';
 import { existsSync, statSync } from 'node:fs';
@@ -117,16 +118,19 @@ Examples:
 
   agent.command('review-start')
     .description('Start or resume a private review of a published PR in this checkout')
-    .requiredOption('--pr <number>', 'GitHub PR number in this repository')
+    .requiredOption('--pr <url>', 'Full GitHub pull request URL')
     .requiredOption('--head <sha>', 'Expected published head commit')
     .requiredOption('--round <number>', 'Review round, starting at 1')
     .action(async opts => {
       try {
         const remote = detectRemote();
-        if (!remote || !/^[1-9]\d*$/.test(opts.pr) || !Number.isSafeInteger(Number(opts.pr))) {
-          throw new Error('Expected a PR number in a GitHub checkout');
+        const pr = parsePublishedPr(opts.pr);
+        if (!remote || !pr) throw new Error('Expected a full GitHub PR URL in a GitHub checkout');
+        const review = await getPublishedReview(pr.owner, pr.repo, pr.number);
+        const origin = (remote.owner + '/' + remote.repo).toLowerCase();
+        if (origin !== (pr.owner + '/' + pr.repo).toLowerCase() && origin !== review.headRepository?.toLowerCase()) {
+          throw new Error('This PR does not belong to this checkout');
         }
-        const review = await getPublishedReview(remote.owner, remote.repo, Number(opts.pr));
         if (review.patch === null) throw new Error('Could not load published diff');
         console.log(JSON.stringify(startReview(review, opts.head, Number(opts.round))));
       } catch (error) {

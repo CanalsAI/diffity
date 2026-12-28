@@ -1,3 +1,4 @@
+import { parsePublishedPr, PublishedRevisions } from './published-pr.js';
 import { reviewDrafts, saveDraft } from './review-drafts.js';
 import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, publishSuggestion } from './pr-requests.js';
 import {
@@ -221,7 +222,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   }
 
   const githubRemote = detectGitHubRemote();
-  const publishedRevisions = new Map<string, string>();
+  const publishedRevisions = new PublishedRevisions();
   let verifiedFork: { pr: string; branch: string; until: number } | undefined;
   const uiDir = join(__dirname, 'ui/client');
 
@@ -481,12 +482,12 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const pr = url.searchParams.get('pr') ?? '';
-          const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(pr);
-          if (!githubRemote || !match || !Number.isSafeInteger(Number(match[3]))) {
+          const match = parsePublishedPr(pr);
+          if (!githubRemote || !match) {
             sendError(res, 400, 'Expected a GitHub pull request');
             return;
           }
-          const [, owner, repo, number] = match;
+          const { owner, repo, number } = match;
           const origin = githubRemote.owner + '/' + githubRemote.repo;
           if (drafts !== null) {
             // Drafts are local to this checkout. Never fall through to a GitHub action.
@@ -494,24 +495,27 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
               sendError(res, 400, 'Expected a published revision');
               return;
             }
-            if (publishedRevisions.get(pr) !== drafts) {
+            const raw = write ? await readBody(req) : null;
+            const current = publishedRevisions.get(pr);
+            if (current?.revision !== drafts) {
               sendError(res, 409, 'Refresh the PR to load drafts for its latest revision.');
               return;
             }
             try {
-              if (write) saveDraft(pr, drafts, JSON.parse(await readBody(req)));
-              sendJson(res, reviewDrafts(pr, drafts));
+              if (raw !== null) saveDraft(current.url, drafts, JSON.parse(raw));
+              sendJson(res, reviewDrafts(current.url, drafts));
             } catch (error) {
               sendError(res, 400, (error as Error).message);
             }
             return;
           }
+          const load = publishedRevisions.begin(pr, url.searchParams.get('knownPatch'));
           const pending = agentHead !== null && !write && url.searchParams.get('pending');
           if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase()) {
             // Only status polls may reuse a fork check, so polling doesn't run gh every three seconds.
             const branch = getCurrentBranch();
             if (!pending || verifiedFork?.pr !== pr || verifiedFork.branch !== branch || verifiedFork.until <= Date.now()) {
-              if ((await fetchGitHubDetails())?.prUrl !== pr) {
+              if ((await fetchGitHubDetails())?.prUrl?.toLowerCase() !== pr.toLowerCase()) {
                 verifiedFork = undefined;
                 sendError(res, 403, 'This PR does not belong to this checkout');
                 return;
@@ -547,7 +551,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           if (write) {
             try {
               const { head, base, action, draft } = JSON.parse(await readBody(req));
-              const post = () => writePublishedReview(owner, repo, Number(number), head, base, action);
+              const post = () => writePublishedReview(owner, repo, number, head, base, action);
               if (draft && (action.kind === 'reply' || action.kind === 'comment')) await publishSuggestion(pr, head, draft, post);
               else await post();
               sendJson(res, { ok: true });
@@ -562,13 +566,12 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendError(res, 400, 'Invalid Git blob ID');
             return;
           }
-          const knownPatch = publishedRevisions.has(pr) ? url.searchParams.get('knownPatch') : null;
           if (blob) {
             sendJson(res, await getPublishedBlob(owner, repo, blob));
             return;
           }
-          const review = await getPublishedReview(owner, repo, Number(number), undefined, knownPatch);
-          if (review.revision) publishedRevisions.set(review.url, review.revision);
+          const review = await getPublishedReview(owner, repo, number, undefined, load.knownPatch);
+          load.record(review);
           sendJson(res, review);
           return;
         }
