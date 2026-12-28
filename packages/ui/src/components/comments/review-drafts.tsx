@@ -1,10 +1,10 @@
-import { createContext, useContext } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { PublishedReview, ReviewDraft, ReviewDrafts } from '@diffity/github';
+import { createContext, useContext, useState } from 'react';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { EarlierDraft, PublishedReview, ReviewDraft, ReviewDrafts } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { primaryActionClass } from './agent-actions';
 import { CommentCard } from './comment-bubble';
-import { useCommentDraftState } from './comment-drafts';
+import { CommentDraftContext, useCommentDraftState } from './comment-drafts';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
 import { AgentAnswers, ReviewStale } from './pr-agent-review';
@@ -23,6 +23,32 @@ export function useReviewDrafts(review: PublishedReview, enabled: boolean, hidde
     refetchInterval: ({ state }) => state.data?.run && !state.data.run.complete ? 1000 : 5000,
   });
   return { url: enabled ? url : null, data: enabled ? data : undefined, error: enabled && error };
+}
+
+export function EarlierDrafts({ count }: { count: number }) {
+  const [open, setOpen] = useState(false);
+  const url = useContext(DraftsUrl) + '&earlier=1';
+  const { data, error } = useQuery({
+    queryKey: [url, count], enabled: open,
+    queryFn: ({ signal }) => apiFetch<EarlierDraft[]>(url, { signal }),
+  });
+  return <details className="space-y-2" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer text-sm">Drafts from earlier revisions ({count})</summary>
+    {open && <>
+      <p className="text-xs text-text-secondary">The PR changed. These drafts are read-only and excluded from this review.</p>
+      {error ? <p role="alert">{error.message}</p> : !data ? <p role="status">Loading drafts…</p>
+        : data.map(({ id, source, head, anchor, body, status }) =>
+          <CommentCard key={id} author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
+            header={<span className="break-all text-xs text-text-secondary">
+              {head && head.slice(0, 7) + ' · '}
+              {anchor ? <>{anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.start !== anchor.end && '–' + anchor.end}</> : 'General'}
+              {status === 'dismissed' && ' · Dismissed'}
+            </span>}>
+            {anchor?.snippet && <pre className="mb-2 max-h-40 overflow-auto rounded bg-bg-secondary p-2 text-xs">{anchor.snippet}</pre>}
+            <MarkdownContent content={body} />
+          </CommentCard>)}
+    </>}
+  </details>;
 }
 
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
@@ -54,27 +80,37 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
   const stale = useContext(ReviewStale);
   const client = useQueryClient();
   const key = draft ? 'finding:' + draft.id : answer ? 'answer:' + answer.id : lines ? 'line:' + lines.path : 'general';
-  const [edit, setEdit] = useCommentDraftState<{ body: string; version?: number } | null>(key + ':draft', null);
+  const drafts = useContext(CommentDraftContext)!;
+  const draftKey = key + ':draft';
+  const [localEdit, setEdit] = useCommentDraftState<{ body: string; version?: number } | null>(draftKey, null);
+  // A save can finish on a previous instance after this editor remounts.
+  const edit = drafts.has(draftKey) ? localEdit : null;
   const [asking, setAsking] = useCommentDraftState(key + ':asking', false);
   const mutationKey = ['save-draft', url, key];
   const save = useMutation({
     mutationKey, scope: { id: url }, retry: false,
-    mutationFn: (input: { body: string; status: ReviewDraft['status'] }) =>
+    mutationFn: ({ payload }: { payload: string; submitted: typeof edit }) =>
       apiFetch<ReviewDrafts>(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'drafts' },
-        body: JSON.stringify(draft ? { ...input, id: draft.id, version: draft.version } : { body: input.body, anchor: lines }),
+        body: payload,
       }),
-    onSuccess: async data => {
+    onSuccess: async (data, { submitted }) => {
       await client.cancelQueries({ queryKey: [url] });
       client.setQueryData([url], data);
+      if (!submitted || drafts.get(draftKey) !== submitted) return;
       setEdit(null);
       onCancel?.();
     },
     onError: () => client.invalidateQueries({ queryKey: [url] }),
   });
-  const busy = save.isPending || !!stale;
+  const saving = useIsMutating({ mutationKey }) > 0;
+  const busy = saving || !!stale;
   function submit(status: ReviewDraft['status'], body = draft!.body) {
-    if (!busy && !client.isMutating({ mutationKey })) save.mutate({ body, status });
+    if (busy || client.isMutating({ mutationKey })) return;
+    // Capture the version with the text before the write queues behind other drafts.
+    const payload = draft ? { body, status, id: draft.id, version: draft.version }
+      : { body, anchor: lines && { path: lines.path, side: lines.side, start: lines.start, end: lines.end, snippet: lines.snippet } };
+    save.mutate({ payload: JSON.stringify(payload), submitted: edit });
   }
   const error = save.error && <p role="alert" className="text-xs text-deleted">{save.error.message}</p>;
   if (answer && !edit) {
@@ -90,7 +126,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
     const changed = draft && edit?.version !== draft.version;
     return <>
       <CommentEditor autoFocus textareaRef={textareaRef} maxLength={65536} body={edit?.body ?? ''}
-        saving={save.isPending} submitDisabled={busy || changed}
+        saving={saving} submitDisabled={busy || changed}
         lineLabel={lines ? commentLineLabel(lines.start, lines.end) : 'Private review draft'}
         placeholder="Write a review comment" submitLabel={draft ? 'Save changes' : 'Add to review'}
         onChange={body => setEdit({ body, version: edit?.version })}

@@ -216,9 +216,9 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         const text = draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
         try {
-          delivery = reviewDraftsEnabled()
+          delivery = lines?.reviewer || reviewDraftsEnabled()
             ? await addressReview(review, threadReply ?? (thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }), draft.trim())
-                .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
+                .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review, !!lines?.reviewer)] }))
             : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
         } catch (error) {
           if (!(error instanceof UnconfirmedDelivery) || !error.request) throw error;

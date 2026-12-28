@@ -106,16 +106,16 @@ export function reviewDraftsEnabled() {
 }
 
 export function reviewerAgentEnabled() {
-  return reviewDraftsEnabled() && new URLSearchParams(location.search).get('reviewerAgent') === '1';
+  return !!reviewHost() && new URLSearchParams(location.search).get('reviewerAgent') === '1';
 }
 
 export function reviewHistoryOnly() {
   return new URLSearchParams(location.search).get('reviewHistory') === '1' && !!reviewHost();
 }
 
-export function answersUrl(review: PublishedReview) {
+export function answersUrl(review: PublishedReview, reviewing = false) {
   const params = new URLSearchParams({ pr: review.url, agentHead: review.head, revision: review.revision });
-  if (reviewHistoryOnly()) params.set('reviewHistory', '1');
+  if (reviewHistoryOnly() && !(reviewing && reviewerAgentEnabled())) params.set('reviewHistory', '1');
   return '/api/github/published-review?' + params;
 }
 

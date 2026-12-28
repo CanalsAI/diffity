@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { addressReview, bulkTargetKey, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
+import { addressReview, answersUrl, reviewDraftsEnabled, bulkTargetKey, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
@@ -110,7 +110,10 @@ it('keeps reviewer questions off the author channel even on older hosts', async 
   expect(save).not.toHaveBeenCalled();
   expect(parent.postMessage).not.toHaveBeenCalled();
 
-  location.search += '&reviewDrafts=1&reviewerAgent=1';
+  location.search = '?reviewHistory=1&reviewerAgent=1';
+  expect(reviewDraftsEnabled()).toBe(false);
+  expect(answersUrl(review)).toContain('reviewHistory=1');
+  expect(answersUrl(review, true)).not.toContain('reviewHistory=1');
   parent.postMessage.mockImplementation(({ requestId }) => {
     const data = { source: 'diffity-host', kind: 'reviewer-agent-result', requestId, status: 'sent' };
     browser.dispatchEvent(Object.assign(new Event('message'), { source: parent, origin: host, data }));

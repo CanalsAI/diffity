@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
-import { startReview, recordFinding, completeReview, reviewDrafts, saveDraft } from '../src/review-drafts.js';
+import { startReview, recordFinding, completeReview, earlierDrafts, reviewDrafts, saveDraft } from '../src/review-drafts.js';
 import { closeDb, getDb } from '../src/db.js';
 import { answerRequest, createRequest, getAnswers, publishSuggestion, readRequest } from '../src/pr-requests.js';
 
@@ -79,7 +79,7 @@ test('a completed review with no findings is distinct from a missing or stale re
 
   completeReview(run.id);
 
-  assert.deepEqual(reviewDrafts(snapshot.url, review.revision), { run: { round: 1, complete: true }, drafts: [] });
+  assert.deepEqual(reviewDrafts(snapshot.url, review.revision), { earlierCount: 0, run: { round: 1, complete: true }, drafts: [] });
   assert.throws(() => startReview(snapshot, 'wrong', 2), /head changed/);
   assert.throws(() => startReview({ ...snapshot, revision: 'different' }, head, 1), /new review round/);
   assert.throws(() => recordFinding('other checkout', { body: 'Wrong' }), /missing/);
@@ -95,6 +95,28 @@ test('manual comments are included by default and scoped to the exact PR and pat
   assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
   assert.throws(() => saveDraft(url, 'stale', draft), /changed/);
   assert.deepEqual(reviewDrafts(url, 'stale').drafts, []);
+});
+
+test('earlier drafts retain original code after a push without entering the current review', () => {
+  const url = pr + '5';
+  const run = startReview({ ...review, url }, head, 1);
+  const anchor = { path: 'removed.ts', side: 'old' as const, start: 2, end: 2 };
+  recordFinding(run.id, { body: 'Why remove this?', anchor });
+  saveDraft(url, review.revision, { body: 'Manual note', anchor: { ...anchor, snippet: 'b' } });
+  completeReview(run.id);
+  const next = '2'.repeat(64);
+  saveDraft(url, next, { body: 'Current', anchor: null });
+
+  const current = reviewDrafts(url, next);
+  const earlier = earlierDrafts(url, next);
+
+  assert.equal(current.earlierCount, 2);
+  assert.deepEqual(current.drafts.map(d => d.body), ['Current']);
+  assert.deepEqual(earlier.map(d => [d.body, d.status]), [['Manual note', 'included'], ['Why remove this?', 'pending']]);
+  for (const draft of earlier) {
+    assert.deepEqual(draft.anchor, { ...anchor, snippet: 'b' });
+    assert.equal(draft.head, head);
+  }
 });
 
 test('private reviewer questions keep finding context and answers separate from the draft', () => {

@@ -14,7 +14,13 @@ export interface ReviewDraft {
   version: number;
 }
 
+export interface EarlierDraft extends Pick<ReviewDraft, 'id' | 'source' | 'status' | 'body'> {
+  head: string | null;
+  anchor: (ReviewAnchor & { snippet?: string }) | null;
+}
+
 export interface ReviewDrafts {
+  earlierCount: number;
   run?: { round: number; complete: boolean };
   drafts: ReviewDraft[];
 }

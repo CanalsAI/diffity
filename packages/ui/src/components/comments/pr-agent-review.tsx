@@ -3,7 +3,7 @@ import { createContext, useEffect, useMemo, useRef, type ReactNode } from 'react
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PublishedReview } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
-import { UnconfirmedDelivery, addressReview, answersUrl, bulkTargetKey, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled, reviewHistoryOnly, type Lines } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, addressReview, answersUrl, bulkTargetKey, bulkThreads, conversationVersion, completedReviewRequests, reviewDraftsEnabled, reviewerAgentEnabled, reviewHistoryOnly, type Lines } from '../../lib/pr-agent';
 
 export interface Answer {
   request: string;
@@ -33,7 +33,8 @@ export function AgentReview({ review, hidden, stale, onAnswered, children, revie
   review: PublishedReview; hidden: boolean; stale: StaleReason; onAnswered: () => void; children: ReactNode;
 }) {
   const enabled = reviewDraftsEnabled();
-  const url = answersUrl(review);
+  const activeReviewer = reviewing && reviewerAgentEnabled();
+  const url = answersUrl(review, reviewing);
   const client = useQueryClient();
   const previousCompleted = useRef<Set<string> | null>(null);
   const { data: latest, isPending: loadingAnswers, isFetching } = useQuery({
@@ -56,7 +57,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children, revie
       }
       return apiFetch<Answer[]>(url, { signal });
     },
-    enabled: (enabled || reviewHistoryOnly()) && !hidden,
+    enabled: (enabled || activeReviewer || reviewHistoryOnly()) && !hidden,
     refetchInterval: ({ state }) => {
       if (state.status === 'error') return 3000;
       const answers = allAnswers(state.data ?? []);
@@ -109,10 +110,12 @@ export function AgentReview({ review, hidden, stale, onAnswered, children, revie
     : stale ? 'Copy your instructions and refresh the PR before sending.'
     : undefined;
 
-  return <AgentAnswers.Provider value={enabled && loadingAnswers ? undefined : answers}>
+  return <AgentAnswers.Provider value={(enabled || activeReviewer) && loadingAnswers ? undefined : answers}>
     <ReviewStale value={stale}>{children}</ReviewStale>
-    <AgentInstructionsDialog draft={draft} head={enabled && !hidden && !reviewing ? review.head : undefined} pr={review.url}
-      target={target} count={threads.length} waiting={waiting} blocked={blocked} pending={isPending || sendingThread}
+    {/* Clear the host's previous count when switching modes inside the same frame. */}
+    <AgentInstructionsDialog draft={draft} head={enabled && !hidden ? review.head : undefined} pr={review.url}
+      target={target} count={reviewing ? 0 : threads.length} waiting={!reviewing && waiting} blocked={blocked}
+      pending={!reviewing && (isPending || sendingThread)}
       error={error} onSend={sendAll} reset={reset} />
   </AgentAnswers.Provider>;
 }
