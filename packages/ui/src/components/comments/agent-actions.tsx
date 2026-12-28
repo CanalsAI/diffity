@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentProps } from 'react';
 import { useCommentDraftState } from './comment-drafts';
-import { Spinner } from '../icons/spinner';
+import { ProgressLabel } from '../icons/spinner';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
 import { reviewHost } from '../../hooks/use-review-host';
 
@@ -11,7 +11,7 @@ export function OpenAgent() {
 }
 
 export function AgentProgress({ children, queued }: { children?: string; queued?: boolean }) {
-  return <span className="inline-flex items-center gap-1.5"><Spinner className="size-3 motion-reduce:animate-none" />{queued && 'Queued · '}{children ?? 'Waiting for the agent’s reply here…'}</span>;
+  return <ProgressLabel>{queued && 'Queued · '}{children ?? 'Waiting for the agent’s reply here…'}</ProgressLabel>;
 }
 
 export const primaryActionClass = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50';
