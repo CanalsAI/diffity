@@ -70,7 +70,9 @@ function insert(pr: string, revision: string, source: ReviewDraft['source'], tex
     ? createHash('sha256').update(JSON.stringify([pr, revision, anchor, body])).digest('hex')
     : randomUUID();
   getDb().prepare(`INSERT INTO pr_review_drafts (id, pr, revision, source, anchor, body, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET anchor = excluded.anchor
+    WHERE json_extract(pr_review_drafts.anchor, '$.snippet') IS NULL
+      AND json_extract(excluded.anchor, '$.snippet') IS NOT NULL`)
     .run(id, pr, revision, source, anchor && JSON.stringify({ ...anchor,
       snippet: typeof snippet === 'string' ? snippet.slice(0, 4096) : undefined }), body, source === 'agent' ? 'pending' : 'included');
   return id;
@@ -89,8 +91,10 @@ export function recordFinding(id: string, finding: { body: string; anchor?: Revi
       const { path, side, start, end } = anchor;
       const hunk = ranges.find(r => r.path === path && start >= r[`${side}Start`] && end < r[`${side}Start`] + r[`${side}Count`]);
       if (!hunk) throw new Error('Choose lines within one hunk of the published diff');
+      const lines = hunk[side];
+      if (!lines) throw new Error('Resume this round with review-start before saving inline findings');
       const offset = hunk[`${side}Start`];
-      snippet = hunk[side]?.slice(start - offset, end - offset + 1).join('\n');
+      snippet = lines.slice(start - offset, end - offset + 1).join('\n');
     }
     return insert(run.pr, run.revision, 'agent', finding.body, anchor, snippet);
   }).immediate();

@@ -44,12 +44,14 @@ test('agent retries preserve private edits and selection across restarts and rev
   const [draft] = reviewDrafts(pr, review.revision).drafts;
   assert.equal(draft.status, 'pending');
   saveDraft(pr, review.revision, { ...draft, body: 'Edited', status: 'dismissed' });
+  getDb().prepare("UPDATE pr_review_drafts SET anchor = json_remove(anchor, '$.snippet') WHERE id = ?").run(id);
   closeDb();
 
   const resumed = startReview(review, head, 1);
   assert.equal(resumed.id, run.id);
   assert.deepEqual(resumed.findings, [{ anchor: finding.anchor, body: 'Edited', status: 'dismissed' }]);
   assert.equal(recordFinding(run.id, finding), id);
+  assert.equal(earlierDrafts(pr, 'later')[0].anchor?.snippet, 'a\nb');
   completeReview(run.id);
   const next = startReview(review, head, 2);
   assert.equal(recordFinding(next.id, finding), id);
@@ -65,8 +67,11 @@ test('resuming a review with only hunk bounds restores the original snippet', ()
   getDb().prepare('UPDATE pr_review_runs SET ranges = ? WHERE id = ?')
     .run('[{"path":"removed.ts","oldStart":1,"oldCount":2}]', run.id);
 
+  const finding = { body: 'Why?', anchor: { path: 'removed.ts', side: 'old' as const, start: 2, end: 2 } };
+  assert.throws(() => recordFinding(run.id, finding), /review-start/);
+  assert.deepEqual(reviewDrafts(url, snapshot.revision).drafts, []);
   const resumed = startReview(snapshot, head, 1);
-  recordFinding(resumed.id, { body: 'Why?', anchor: { path: 'removed.ts', side: 'old', start: 2, end: 2 } });
+  recordFinding(resumed.id, finding);
 
   assert.equal(resumed.id, run.id);
   assert.equal(earlierDrafts(url, 'later')[0].anchor?.snippet, 'b');
