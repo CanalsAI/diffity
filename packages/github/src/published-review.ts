@@ -10,6 +10,17 @@ export async function publishedApi(...args: string[]) {
   return stdout;
 }
 
+export async function matchesPublishedRepository(origin: string, base: string, head?: string, read = publishedApi) {
+  const matches = (name: string) => name.toLowerCase() === base.toLowerCase() || name.toLowerCase() === head?.toLowerCase();
+  if (matches(origin)) return true;
+  // GitHub redirects old repository names even when the local remote hasn't been updated.
+  try {
+    return matches((await read('repos/' + origin, '--jq', '.full_name')).trim());
+  } catch {
+    return false;
+  }
+}
+
 interface PullFile {
   filename: string; sha: string; previous_filename?: string; status: string; patch?: string;
 }

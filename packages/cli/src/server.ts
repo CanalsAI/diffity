@@ -49,6 +49,7 @@ import {
   fetchDetails as fetchGitHubDetails,
   getPublishedBlob,
   getPublishedReview,
+  matchesPublishedRepository,
   writePublishedReview,
   UnconfirmedComment,
   getReviewCommentCount,
@@ -520,7 +521,8 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             // Only status polls may reuse a fork check, so polling doesn't run gh every three seconds.
             const branch = getCurrentBranch();
             if (!pending || verifiedFork?.pr !== pr || verifiedFork.branch !== branch || verifiedFork.until <= Date.now()) {
-              if ((await fetchGitHubDetails())?.prUrl?.toLowerCase() !== pr.toLowerCase()) {
+              if ((await fetchGitHubDetails())?.prUrl?.toLowerCase() !== pr.toLowerCase() &&
+                  !await matchesPublishedRepository(origin, owner + '/' + repo)) {
                 verifiedFork = undefined;
                 sendError(res, 403, 'This PR does not belong to this checkout');
                 return;
