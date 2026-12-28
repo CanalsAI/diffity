@@ -1,4 +1,4 @@
-import { detectRemote, getPublishedReview } from '@diffity/github';
+import { detectRemote, getPublishedReview, matchesPublishedRepository } from '@diffity/github';
 import { parsePublishedPr } from './published-pr.js';
 import { startReview, recordFinding, completeReview } from './review-drafts.js';
 import { readRequest, answerRequest } from './pr-requests.js';
@@ -127,8 +127,9 @@ Examples:
         const pr = parsePublishedPr(opts.pr);
         if (!remote || !pr) throw new Error('Expected a full GitHub PR URL in a GitHub checkout');
         const review = await getPublishedReview(pr.owner, pr.repo, pr.number);
-        const origin = (remote.owner + '/' + remote.repo).toLowerCase();
-        if (origin !== (pr.owner + '/' + pr.repo).toLowerCase() && origin !== review.headRepository?.toLowerCase()) {
+        const origin = remote.owner + '/' + remote.repo;
+        const base = parsePublishedPr(review.url);
+        if (!base || !await matchesPublishedRepository(origin, base.owner + '/' + base.repo, review.headRepository)) {
           throw new Error('This PR does not belong to this checkout');
         }
         if (review.patch === null) throw new Error('Could not load published diff');

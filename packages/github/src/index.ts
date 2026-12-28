@@ -2,5 +2,5 @@ export type { ReviewAnchor, ReviewDraft, ReviewDrafts, GitHubRemote, GitHubDetai
 export { detectRemote, fetchDetails, getReviewCommentCount, isCliInstalled, isAuthenticated } from './detection.js';
 export { getFiles, getComments, getCommentCount, pushComments, pullComments } from './pr.js';
 export { isGitHubPrUrl, parseGitHubPrUrl, checkoutPr, getPrBaseRef } from './pr-url.js';
-export { getPublishedBlob, getPublishedReview, type PublishedReview, type PublishedReviewResponse, type PublishedThread } from './published-review.js';
+export { getPublishedBlob, getPublishedReview, matchesPublishedRepository, type PublishedReview, type PublishedReviewResponse, type PublishedThread } from './published-review.js';
 export { UnconfirmedComment, writePublishedReview, type PublishedAction } from './published-actions.js';
