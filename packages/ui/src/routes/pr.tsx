@@ -304,7 +304,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
     <AgentReview reviewing={reviewing} review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
-      <ReviewDiff reviewing={reviewing} hidden={hidden} key={review.revision + reviewing} review={review} viewport={viewport} banner={
+      <ReviewDiff reviewing={reviewing} hidden={hidden} key={review.revision} review={review} viewport={viewport} banner={
         isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
             Refreshing…
