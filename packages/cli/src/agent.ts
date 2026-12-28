@@ -1,3 +1,5 @@
+import { detectRemote, getPublishedReview } from '@diffity/github';
+import { startReview, recordFinding, completeReview } from './review-drafts.js';
 import { readRequest, answerRequest } from './pr-requests.js';
 import { existsSync, statSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
@@ -112,6 +114,49 @@ Examples:
   $ diffity agent tour-start --topic "How does auth work?" --body "Overview of the auth flow"
   $ diffity agent tour-step --tour <id> --file src/auth.ts --line 10 --body "Entry point"
   $ diffity agent tour-done --tour <id>`);
+
+  agent.command('review-start')
+    .description('Start or resume a private review of a published PR in this checkout')
+    .requiredOption('--pr <number>', 'GitHub PR number in this repository')
+    .requiredOption('--head <sha>', 'Expected published head commit')
+    .requiredOption('--round <number>', 'Review round, starting at 1')
+    .action(async opts => {
+      try {
+        const remote = detectRemote();
+        if (!remote || !/^[1-9]\d*$/.test(opts.pr) || !Number.isSafeInteger(Number(opts.pr))) {
+          throw new Error('Expected a PR number in a GitHub checkout');
+        }
+        const review = await getPublishedReview(remote.owner, remote.repo, Number(opts.pr));
+        if (review.patch === null) throw new Error('Could not load published diff');
+        console.log(JSON.stringify(startReview(review, opts.head, Number(opts.round))));
+      } catch (error) {
+        agent.error((error as Error).message);
+      }
+    });
+
+  agent.command('review-finding <review>')
+    .description('Save a private finding. Omit file and line for a general comment.')
+    .requiredOption('--body <text>', 'Proposed review comment')
+    .option('--file <path>', 'File path in the published diff')
+    .option('--line <number>', 'First line')
+    .option('--end-line <number>', 'Last line')
+    .option('--side <side>', 'old or new (default new)')
+    .action((review, opts) => {
+      try {
+        const anchor = opts.file || opts.line || opts.endLine || opts.side
+          ? { path: opts.file, side: opts.side ?? 'new', start: Number(opts.line), end: Number(opts.endLine ?? opts.line) }
+          : undefined;
+        console.log(recordFinding(review, { body: opts.body, anchor }));
+      } catch (error) {
+        agent.error((error as Error).message);
+      }
+    });
+
+  agent.command('review-complete <review>')
+    .description('Finish a private review, including one with no findings')
+    .action(review => {
+      try { completeReview(review); } catch (error) { agent.error((error as Error).message); }
+    });
 
   agent.command('pr-read <request>')
     .description('Read a private request for a published PR in this checkout')

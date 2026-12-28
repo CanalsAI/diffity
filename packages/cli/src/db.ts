@@ -75,6 +75,28 @@ function migrateDb(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_tours_session ON tours(session_id);
     CREATE INDEX IF NOT EXISTS idx_tour_steps_tour ON tour_steps(tour_id);
 
+    CREATE TABLE IF NOT EXISTS pr_review_runs (
+      id TEXT PRIMARY KEY,
+      pr TEXT NOT NULL,
+      head TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      ranges TEXT,
+      UNIQUE (pr, round)
+    );
+
+    CREATE TABLE IF NOT EXISTS pr_review_drafts (
+      id TEXT PRIMARY KEY,
+      pr TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      source TEXT NOT NULL,
+      anchor TEXT,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX IF NOT EXISTS pr_drafts_by_revision ON pr_review_drafts(pr, revision);
+
     CREATE TABLE IF NOT EXISTS pr_requests (
       request TEXT NOT NULL,
       item INTEGER NOT NULL,

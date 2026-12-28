@@ -1,3 +1,4 @@
+import { reviewDrafts, saveDraft } from './review-drafts.js';
 import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, publishSuggestion } from './pr-requests.js';
 import {
   createServer,
@@ -220,6 +221,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
   }
 
   const githubRemote = detectGitHubRemote();
+  const publishedRevisions = new Map<string, string>();
   let verifiedFork: { pr: string; branch: string; until: number } | undefined;
   const uiDir = join(__dirname, 'ui/client');
 
@@ -471,7 +473,9 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           res.removeHeader('Access-Control-Allow-Origin');
           res.setHeader('Cache-Control', 'no-store');
           const agentHead = url.searchParams.get('agentHead');
-          const write = req.method === 'POST' && req.headers['x-diffity-action'] === (agentHead !== null ? 'agent' : 'github');
+          const drafts = url.searchParams.get('drafts');
+          const action = drafts !== null ? 'drafts' : agentHead !== null ? 'agent' : 'github';
+          const write = req.method === 'POST' && req.headers['x-diffity-action'] === action;
           if ((!write && req.method !== 'GET') || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
             sendError(res, 403, 'Expected a same-origin review request');
             return;
@@ -484,6 +488,24 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           }
           const [, owner, repo, number] = match;
           const origin = githubRemote.owner + '/' + githubRemote.repo;
+          if (drafts !== null) {
+            // Drafts are local to this checkout. Never fall through to a GitHub action.
+            if (!/^[a-f0-9]{64}$/.test(drafts) || agentHead !== null) {
+              sendError(res, 400, 'Expected a published revision');
+              return;
+            }
+            if (publishedRevisions.get(pr) !== drafts) {
+              sendError(res, 409, 'Refresh the PR to load drafts for its latest revision.');
+              return;
+            }
+            try {
+              if (write) saveDraft(pr, drafts, JSON.parse(await readBody(req)));
+              sendJson(res, reviewDrafts(pr, drafts));
+            } catch (error) {
+              sendError(res, 400, (error as Error).message);
+            }
+            return;
+          }
           const pending = agentHead !== null && !write && url.searchParams.get('pending');
           if ((owner + '/' + repo).toLowerCase() !== origin.toLowerCase()) {
             // Only status polls may reuse a fork check, so polling doesn't run gh every three seconds.
@@ -540,9 +562,14 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendError(res, 400, 'Invalid Git blob ID');
             return;
           }
-          const knownPatch = url.searchParams.get('knownPatch');
-          sendJson(res, blob ? await getPublishedBlob(owner, repo, blob)
-            : await getPublishedReview(owner, repo, Number(number), undefined, knownPatch));
+          const knownPatch = publishedRevisions.has(pr) ? url.searchParams.get('knownPatch') : null;
+          if (blob) {
+            sendJson(res, await getPublishedBlob(owner, repo, blob));
+            return;
+          }
+          const review = await getPublishedReview(owner, repo, Number(number), undefined, knownPatch);
+          if (review.revision) publishedRevisions.set(review.url, review.revision);
+          sendJson(res, review);
           return;
         }
 
