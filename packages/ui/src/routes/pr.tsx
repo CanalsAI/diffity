@@ -247,7 +247,7 @@ function MergeConflict({ review, resolution, refresh }: {
   refresh?: (options: { cancelRefetch: boolean }) => void;
 }) {
   const stale = useContext(ReviewStale);
-  const { mutate, isPending, data: delivery, error } = resolution;
+  const { mutate, isPending, data: delivery, error, variables: requested } = resolution;
   const uncertain = error instanceof UnconfirmedDelivery;
   const checking = review.mergeable === 'UNKNOWN';
   const waiting = !!delivery || uncertain;
@@ -267,6 +267,8 @@ function MergeConflict({ review, resolution, refresh }: {
   }, [refresh, failed, checking, waiting, review.base]);
 
   if (checking && !waiting) return null;
+  // The PR may have resolved and conflicted again between refreshes.
+  const changed = requested && (requested.head !== review.head || requested.base !== review.base);
   const agent = reviewHost() && !reviewHistoryOnly() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
   return <div role="status" className="flex min-h-11 min-w-0 items-center justify-between gap-2.5 border-t border-deleted/45 bg-deleted/8 px-4 py-1 font-sans text-xs @lg:border-t-0 @lg:border-l">
     <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium whitespace-nowrap text-deleted">
@@ -277,6 +279,9 @@ function MergeConflict({ review, resolution, refresh }: {
     </span>
     {agent && (waiting ? <span className="flex max-w-32 shrink-0 flex-wrap items-center justify-end gap-x-2">
       <span>{uncertain ? 'Delivery unconfirmed' : delivery === 'queued' ? 'Queued' : 'Sent'}</span> <OpenAgent />
+      {changed && !checking && <button disabled={!!stale} onClick={() => mutate(review)}
+        title="The PR or base changed. Check the agent before sending another resolution request."
+        className="cursor-pointer text-accent hover:underline disabled:opacity-50">Send again</button>}
     </span> : <button disabled={isPending || !!stale} onClick={() => mutate(review)}
       title="Ask the agent to resolve conflicts, run checks, then commit and push to the PR branch"
       className="shrink-0 cursor-pointer rounded-md border border-border bg-bg px-2.5 py-1 font-medium hover:bg-bg-secondary disabled:opacity-50">
