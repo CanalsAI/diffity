@@ -467,7 +467,7 @@ function ReviewDiff({ review, viewport, banner, conflict, reviewing, hidden }: {
       setSearchParams(params, { replace: true, preventScrollReset: true });
     }
   }
-  const { sidebarProps, viewProps, search, showHelp, setShowHelp, setCollapsedFiles, manuallyToggledRef } = useDiffControls({
+  const { sidebarProps, viewProps, search, showHelp, setShowHelp, setCollapsedFiles } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
     filesWithComments: commentCounts,
   });
@@ -478,22 +478,20 @@ function ReviewDiff({ review, viewport, banner, conflict, reviewing, hidden }: {
     viewport.current?.scrollToThread(id, path);
   }
   const { reviewedFiles } = sidebarProps;
-  const previousComments = useRef(commentCounts);
+  // Only the first draft load may adjust the initial auto-collapse. Any user action
+  // that changed the collapsed set (including Collapse all) takes precedence.
+  const initialCollapse = useRef<Set<string> | null>(viewProps.collapsedFiles);
   useEffect(() => {
-    const before = previousComments.current;
-    previousComments.current = commentCounts;
-    if (!reviewing || !autoCollapse || before === commentCounts) return;
-    // Drafts arrive after the initial auto-collapse. Respect files closed by the reviewer.
-    const arrived = [...commentCounts.keys()].filter(path =>
-      !before.has(path) && !reviewedFiles.has(path) && !manuallyToggledRef.current.has(path));
-    if (!arrived.length) return;
-    setCollapsedFiles(prev => {
-      if (!arrived.some(path => prev.has(path))) return prev;
-      const next = new Set(prev);
-      for (const path of arrived) next.delete(path);
-      return next;
-    });
-  }, [reviewing, autoCollapse, commentCounts, reviewedFiles, manuallyToggledRef, setCollapsedFiles]);
+    const initial = initialCollapse.current;
+    if (!initial || (reviewing && !data && !error)) return;
+    initialCollapse.current = null;
+    if (!data || !initial.size) return;
+    const next = new Set(initial);
+    for (const path of commentCounts.keys()) {
+      if (!reviewedFiles.has(path)) next.delete(path);
+    }
+    if (next.size !== initial.size) setCollapsedFiles(current => current === initial ? next : current);
+  }, [reviewing, data, error, commentCounts, reviewedFiles, setCollapsedFiles]);
   useEffect(() => {
     try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
   }, [viewedKey, revision, reviewedFiles]);
