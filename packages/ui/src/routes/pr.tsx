@@ -7,7 +7,7 @@ import { CommentDraftContext, useCommentDraftState } from '../components/comment
 import { PrActions, PrivateConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
-import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { Link, useLocation, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
 import { PrThread as Thread } from '../components/comments/pr-thread';
@@ -241,13 +241,13 @@ function FileDiff(props: FileFrameProps & {
   );
 }
 
-function MergeConflict({ review, refresh }: { review: PublishedReview; refresh?: (options: { cancelRefetch: boolean }) => void }) {
+function MergeConflict({ review, resolution, refresh }: {
+  review: PublishedReview;
+  resolution: UseMutationResult<'sent' | 'queued', Error, PublishedReview>;
+  refresh?: (options: { cancelRefetch: boolean }) => void;
+}) {
   const stale = useContext(ReviewStale);
-  const { mutate, isPending, data: delivery, error } = useMutation({
-    mutationFn: () => sendAgent(review,
-      `Resolve the merge conflicts in ${review.url}. Preserve the intent of both branches. If anything is ambiguous, ask me before proceeding. Run the relevant checks, then commit and push the resolution to the PR branch.`),
-    onError: error => { toast.error(error.message); },
-  });
+  const { mutate, isPending, data: delivery, error } = resolution;
   const uncertain = error instanceof UnconfirmedDelivery;
   const checking = review.mergeable === 'UNKNOWN';
   const waiting = !!delivery || uncertain;
@@ -256,12 +256,14 @@ function MergeConflict({ review, refresh }: { review: PublishedReview; refresh?:
   // GitHub computes mergeability asynchronously. Plain agent messages have no completion callback.
   useEffect(() => {
     if (!refresh || failed || (!checking && !waiting)) return;
-    let remaining = waiting ? 20 : 3;
-    const timer = window.setInterval(() => {
-      if (--remaining === 0) window.clearInterval(timer);
-      refresh({ cancelRefetch: false });
-    }, waiting ? 30_000 : 3000);
-    return () => window.clearInterval(timer);
+    let delay = checking ? 3000 : 30_000;
+    const poll = () => {
+      if (!document.hidden) refresh({ cancelRefetch: false });
+      delay = Math.min(delay * 2, 60_000);
+      timer = window.setTimeout(poll, delay);
+    };
+    let timer = window.setTimeout(poll, delay);
+    return () => window.clearTimeout(timer);
   }, [refresh, failed, checking, waiting, review.base]);
 
   if (checking && !waiting) return null;
@@ -275,7 +277,7 @@ function MergeConflict({ review, refresh }: { review: PublishedReview; refresh?:
     </span>
     {agent && (waiting ? <span className="flex max-w-32 shrink-0 flex-wrap items-center justify-end gap-x-2">
       <span>{uncertain ? 'Delivery unconfirmed' : delivery === 'queued' ? 'Queued' : 'Sent'}</span> <OpenAgent />
-    </span> : <button disabled={isPending || !!stale} onClick={() => mutate()}
+    </span> : <button disabled={isPending || !!stale} onClick={() => mutate(review)}
       title="Ask the agent to resolve conflicts, run checks, then commit and push to the PR branch"
       className="shrink-0 cursor-pointer rounded-md border border-border bg-bg px-2.5 py-1 font-medium hover:bg-bg-secondary disabled:opacity-50">
       {isPending ? 'Sending…' : 'Resolve with agent'}
@@ -328,12 +330,18 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.savePendingPosition();
   });
   const stale = isFetching ? 'refreshing' : error instanceof RevisionConflict ? 'revision' : error ? 'failed' : null;
+  const conflict = review.mergeable === 'UNKNOWN' || review.mergeable === 'CONFLICTING';
+  const resolution = useMutation({
+    mutationKey: ['resolve-conflicts', review.url, conflict ? review.baseBranch : null],
+    mutationFn: (review: PublishedReview) => sendAgent(review,
+      `Resolve the merge conflicts in ${review.url}. Preserve the intent of both branches. If anything is ambiguous, ask me before proceeding. Run the relevant checks, then commit and push the resolution to the PR branch.`),
+    onError: error => { toast.error(error.message); },
+  });
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
     <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
       <ReviewDiff key={review.revision} review={review} viewport={viewport}
-        conflict={(review.mergeable === 'UNKNOWN' || review.mergeable === 'CONFLICTING') &&
-          <MergeConflict key={review.baseBranch} review={review} refresh={hidden ? undefined : refetch} />}
+        conflict={conflict && <MergeConflict review={review} resolution={resolution} refresh={hidden ? undefined : refetch} />}
         banner={isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
             <ProgressLabel>Refreshing…</ProgressLabel>
