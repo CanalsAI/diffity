@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { EarlierDraft, PublishedReview, ReviewDraft, ReviewDrafts } from '@diffity/github';
+import type { PublishedReview, ReviewDraft, ReviewDrafts } from '@diffity/github';
+import type { PreviousDraft } from '../../lib/pr-review';
 import { apiFetch } from '../../lib/api';
 import { primaryActionClass } from './agent-actions';
 import { CommentCard } from './comment-bubble';
@@ -25,30 +26,56 @@ export function useReviewDrafts(review: PublishedReview, enabled: boolean, hidde
   return { url: enabled ? url : null, data: enabled ? data : undefined, error: enabled && error };
 }
 
-export function EarlierDrafts({ count }: { count: number }) {
-  const [open, setOpen] = useState(false);
-  const url = useContext(DraftsUrl) + '&earlier=1';
-  const { data, error } = useQuery({
-    queryKey: [url, count], enabled: open,
-    queryFn: ({ signal }) => apiFetch<EarlierDraft[]>(url, { signal }),
-  });
-  return <details className="space-y-2" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer text-sm">Drafts from earlier revisions ({count})</summary>
-    {open && <>
-      <p className="text-xs text-text-secondary">The PR changed. These drafts are read-only and excluded from this review.</p>
-      {error ? <p role="alert">{error.message}</p> : !data ? <p role="status">Loading drafts…</p>
-        : data.map(({ id, source, head, anchor, body, status }) =>
-          <CommentCard key={id} author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
-            header={<span className="break-all text-xs text-text-secondary">
-              {head && head.slice(0, 7) + ' · '}
-              {anchor ? <>{anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.start !== anchor.end && '–' + anchor.end}</> : 'General'}
-              {status === 'dismissed' && ' · Dismissed'}
-            </span>}>
-            {anchor?.snippet && <pre className="mb-2 max-h-40 overflow-auto rounded bg-bg-secondary p-2 text-xs">{anchor.snippet}</pre>}
-            <MarkdownContent content={body} />
-          </CommentCard>)}
-    </>}
-  </details>;
+function earlierStatus(status: PreviousDraft['status']) {
+  return status === 'included' ? 'Previously included' : status === 'pending' ? 'Pending review' : 'Dismissed';
+}
+
+export function EarlierDraftCard({ draft }: { draft: PreviousDraft }) {
+  const { id, source, head, anchor, body, status, currentLine } = draft;
+  const location = draft.checking ? 'Checking location…' : anchor && !currentLine ? 'Outdated' : 'Earlier revision';
+  return <div data-thread-id={currentLine ? id : undefined} data-unresolved-thread={currentLine ? '' : undefined}>
+    <CommentCard author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
+      header={<span className="break-all text-xs text-text-secondary">
+        <span className="whitespace-nowrap rounded-full bg-hover px-2 py-0.5 font-medium text-text">{earlierStatus(status)}</span>
+        {status !== 'dismissed' && <> · <span className="whitespace-nowrap">{location}</span></>}
+        {head && ' · ' + head.slice(0, 7)}
+        {anchor && !currentLine && <> · {anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.start !== anchor.end && '–' + anchor.end}</>}
+      </span>}>
+      {!currentLine && anchor?.snippet && <pre className="mb-2 max-h-40 overflow-auto rounded bg-bg-secondary p-2 text-xs">{anchor.snippet}</pre>}
+      <MarkdownContent content={body} />
+    </CommentCard>
+  </div>;
+}
+
+export function EarlierDrafts({ drafts, error, onRetry, onJump }: {
+  drafts?: PreviousDraft[];
+  error: Error | null;
+  onRetry: () => void;
+  onJump: (path: string, id: string) => void;
+}) {
+  const [showDismissed, setShowDismissed] = useState(false);
+  const dismissed = drafts?.filter(d => d.status === 'dismissed') ?? [];
+  return <>
+    {error && <p role="alert" className="text-sm">{error.message}{' '}
+      <button className="text-accent hover:underline" onClick={onRetry}>Retry</button>
+    </p>}
+    {!drafts && !error && <p role="status">Loading drafts…</p>}
+    <p className="text-xs text-text-secondary">These drafts are read-only and excluded from this review.</p>
+    {drafts?.map(draft => {
+      const { anchor, currentLine, id } = draft;
+      if (draft.status === 'dismissed') return null;
+      if (!currentLine || !anchor) return <EarlierDraftCard key={id} draft={draft} />;
+      return <button key={id} onClick={() => onJump(anchor.path, id)}
+        className="block w-full truncate rounded border border-border p-2 text-left text-sm hover:bg-hover">
+        <span className="text-accent">{anchor.path}:{anchor.side === 'old' && 'L'}{currentLine} ↗</span>{' '}
+        <span className="text-xs text-text-secondary">{earlierStatus(draft.status)} · </span>{draft.body}
+      </button>;
+    })}
+    {dismissed.length > 0 && <details className="space-y-2" onToggle={e => setShowDismissed(e.currentTarget.open)}>
+      <summary className="cursor-pointer text-sm">Dismissed ({dismissed.length})</summary>
+      {showDismissed && dismissed.map(draft => <EarlierDraftCard key={draft.id} draft={draft} />)}
+    </details>}
+  </>;
 }
 
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
