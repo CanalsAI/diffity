@@ -1,10 +1,13 @@
-import { AgentReview, AgentAnswers, type Answer } from '../components/comments/pr-agent-review';
+import { toast } from 'sonner';
+import { OpenAgent } from '../components/comments/agent-actions';
+import { reviewHistoryOnly, sendAgent, UnconfirmedDelivery } from '../lib/pr-agent';
+import { AgentReview, AgentAnswers, ReviewStale, type Answer } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
 import { PrActions, PrivateConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
 import type { CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { Link, useLocation, useRouteError, useSearchParams } from 'react-router';
 import { parseDiff, type DiffHunk, type DiffLine as Line } from '@diffity/parser';
 import { PrThread as Thread } from '../components/comments/pr-thread';
@@ -32,7 +35,7 @@ import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 
 import type { PublishedReview, PublishedReviewResponse, PublishedThread } from '@diffity/github';
-import { useReviewHost } from '../hooks/use-review-host';
+import { reviewHost, useReviewHost } from '../hooks/use-review-host';
 import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
 import { OptionsMenu } from '../components/layout/options-menu';
@@ -238,6 +241,55 @@ function FileDiff(props: FileFrameProps & {
   );
 }
 
+function MergeConflict({ review, resolution, refresh }: {
+  review: PublishedReview;
+  resolution: UseMutationResult<'sent' | 'queued', Error, PublishedReview>;
+  refresh?: (options: { cancelRefetch: boolean }) => void;
+}) {
+  const stale = useContext(ReviewStale);
+  const { mutate, isPending, data: delivery, error, variables: requested } = resolution;
+  const uncertain = error instanceof UnconfirmedDelivery;
+  const checking = review.mergeable === 'UNKNOWN';
+  const waiting = !!delivery || uncertain;
+  const failed = stale === 'failed' || stale === 'revision';
+
+  // GitHub computes mergeability asynchronously. Plain agent messages have no completion callback.
+  useEffect(() => {
+    if (!refresh || failed || (!checking && !waiting)) return;
+    let delay = checking ? 3000 : 30_000;
+    const poll = () => {
+      if (!document.hidden) refresh({ cancelRefetch: false });
+      delay = Math.min(delay * 2, 60_000);
+      timer = window.setTimeout(poll, delay);
+    };
+    let timer = window.setTimeout(poll, delay);
+    return () => window.clearTimeout(timer);
+  }, [refresh, failed, checking, waiting, review.base]);
+
+  if (checking && !waiting) return null;
+  // The PR may have resolved and conflicted again between refreshes.
+  const changed = requested && (requested.head !== review.head || requested.base !== review.base);
+  const agent = reviewHost() && !reviewHistoryOnly() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
+  return <div role="status" className="flex min-h-11 min-w-0 items-center justify-between gap-2.5 border-t border-deleted/45 bg-deleted/8 px-4 py-1 font-sans text-xs @lg:border-t-0 @lg:border-l">
+    <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium whitespace-nowrap text-deleted">
+      <svg className="size-4 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <path d="M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.734 5.734 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218ZM4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 3.25a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0Z" />
+      </svg>
+      {checking ? 'Checking' : 'Conflicts with'} <code className="max-w-48 truncate text-xs font-semibold" title={review.baseBranch}>{review.baseBranch}</code>
+    </span>
+    {agent && (waiting ? <span className="flex max-w-32 shrink-0 flex-wrap items-center justify-end gap-x-2">
+      <span>{uncertain ? 'Delivery unconfirmed' : delivery === 'queued' ? 'Queued' : 'Sent'}</span> <OpenAgent />
+      {changed && !checking && <button disabled={!!stale} onClick={() => mutate(review)}
+        title="The PR or base changed. Check the agent before sending another resolution request."
+        className="cursor-pointer text-accent hover:underline disabled:opacity-50">Send again</button>}
+    </span> : <button disabled={isPending || !!stale} onClick={() => mutate(review)}
+      title="Ask the agent to resolve conflicts, run checks, then commit and push to the PR branch"
+      className="shrink-0 cursor-pointer rounded-md border border-border bg-bg px-2.5 py-1 font-medium hover:bg-bg-secondary disabled:opacity-50">
+      {isPending ? 'Sending…' : 'Resolve with agent'}
+    </button>)}
+  </div>;
+}
+
 class RevisionConflict extends Error {}
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
@@ -283,11 +335,19 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.savePendingPosition();
   });
   const stale = isFetching ? 'refreshing' : error instanceof RevisionConflict ? 'revision' : error ? 'failed' : null;
+  const conflict = review.mergeable === 'UNKNOWN' || review.mergeable === 'CONFLICTING';
+  const resolution = useMutation({
+    mutationKey: ['resolve-conflicts', review.url, conflict ? review.baseBranch : null],
+    mutationFn: (review: PublishedReview) => sendAgent(review,
+      `Resolve the merge conflicts in ${review.url}. Preserve the intent of both branches. If anything is ambiguous, ask me before proceeding. Run the relevant checks, then commit and push the resolution to the PR branch.`),
+    onError: error => { toast.error(error.message); },
+  });
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
     <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
-      <ReviewDiff key={review.revision} review={review} viewport={viewport} banner={
-        isFetching ? (
+      <ReviewDiff key={review.revision} review={review} viewport={viewport}
+        conflict={conflict && <MergeConflict review={review} resolution={resolution} refresh={hidden ? undefined : refetch} />}
+        banner={isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
             <ProgressLabel>Refreshing…</ProgressLabel>
           </span>
@@ -297,7 +357,8 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   </CommentDraftContext>;
 }
 
-function ReviewDiff({ review, viewport, banner }: {
+function ReviewDiff({ review, viewport, banner, conflict }: {
+  conflict: React.ReactNode;
   review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null>; banner: React.ReactNode;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -373,11 +434,15 @@ function ReviewDiff({ review, viewport, banner }: {
           viewProps.onRestoreOpenFile(path);
           viewport.current?.scrollToThread(null, path);
         }} /></div>}
-      <details onToggle={e => setOpenedConversation(e.currentTarget.open)} className="group/conversation col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
-        <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-bg px-4 text-base font-semibold hover:bg-hover [&::-webkit-details-marker]:hidden">
-          <ChevronDownIcon className="size-5 shrink-0 -rotate-90 group-open/conversation:rotate-0" />
-          Conversation ({conversationCount})
-        </summary>
+      <div className="@container col-span-2 row-start-1 max-h-[45vh] overflow-auto border-b border-border sm:col-span-1 sm:col-start-2">
+        <div className="sticky top-0 z-10 flex flex-col bg-bg @lg:flex-row">
+          <button aria-expanded={openedConversation} onClick={() => setOpenedConversation(open => !open)}
+            className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 px-4 text-base font-semibold whitespace-nowrap hover:bg-hover">
+            <ChevronDownIcon className={'size-5 shrink-0' + (openedConversation ? '' : ' -rotate-90')} />
+            Conversation ({conversationCount})
+          </button>
+          {conflict}
+        </div>
         {openedConversation && <div className="space-y-2 px-4 pb-3">
           <PrActions />
           {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
@@ -386,7 +451,7 @@ function ReviewDiff({ review, viewport, banner }: {
             {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
           </details>}
         </div>}
-      </details>
+      </div>
       <div className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{files.length ? (
         <DiffView {...viewProps} diff={diff} viewMode={mode} theme={theme}
           positionKey={'diffity-position:pr:' + review.url}
