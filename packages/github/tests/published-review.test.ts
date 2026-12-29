@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getPublishedReview } from '../src/published-review.js';
+import { getPublishedReview, matchesPublishedRepository } from '../src/published-review.js';
+
+test('a renamed checkout must still resolve to the published repository or its fork', async () => {
+  const read = async (...args: string[]) => {
+    assert.deepEqual(args, ['repos/team/old', '--jq', '.full_name']);
+    return 'Team/Shop\n';
+  };
+
+  assert.equal(await matchesPublishedRepository('team/old', 'upstream/shop', 'team/shop', read), true);
+  assert.equal(await matchesPublishedRepository('team/old', 'unrelated/shop', undefined, read), false);
+});
 
 function page<T>(nodes: T[], endCursor: string | null = null) {
   return { nodes, pageInfo: { endCursor, hasNextPage: endCursor !== null } };

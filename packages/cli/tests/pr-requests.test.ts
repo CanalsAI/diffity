@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
+import { startReview, recordFinding, completeReview, reviewDrafts, saveDraft } from '../src/review-drafts.js';
 import { closeDb, getDb } from '../src/db.js';
 import { answerRequest, createRequest, getAnswers, publishSuggestion } from '../src/pr-requests.js';
 
@@ -26,6 +27,89 @@ after(() => {
   if (previousHome === undefined) delete process.env.DIFFITY_HOME;
   else process.env.DIFFITY_HOME = previousHome;
   rmSync(dir, { recursive: true, force: true });
+});
+
+const patch = [
+  'diff --git a/removed.ts b/removed.ts', 'deleted file mode 100644', '--- a/removed.ts', '+++ /dev/null',
+  '@@ -1,2 +0,0 @@', '-a', '-b',
+  'diff --git a/before.ts b/after.ts', 'rename from before.ts', 'rename to after.ts', '--- a/before.ts', '+++ b/after.ts',
+  '@@ -2 +2 @@', '-old', '+new', '@@ -9 +9 @@', '-old', '+new',
+].join('\n');
+const review = { url: pr, head, patch, revision: '1'.repeat(64) };
+
+test('agent retries preserve private edits and selection across restarts and review rounds', () => {
+  const run = startReview(review, head, 1);
+  const finding = { body: 'Is this intended?', anchor: { path: 'removed.ts', side: 'old' as const, start: 1, end: 2 } };
+  const id = recordFinding(run.id, finding);
+  const [draft] = reviewDrafts(pr, review.revision).drafts;
+  assert.equal(draft.status, 'pending');
+  saveDraft(pr, review.revision, { ...draft, body: 'Edited', status: 'dismissed' });
+  closeDb();
+
+  const resumed = startReview(review, head, 1);
+  assert.equal(resumed.id, run.id);
+  assert.deepEqual(resumed.findings, [{ anchor: finding.anchor, body: 'Edited', status: 'dismissed' }]);
+  assert.equal(recordFinding(run.id, finding), id);
+  completeReview(run.id);
+  const next = startReview(review, head, 2);
+  assert.equal(recordFinding(next.id, finding), id);
+
+  assert.deepEqual(reviewDrafts(pr, review.revision).drafts, [{ ...draft, body: 'Edited', status: 'dismissed', version: 2 }]);
+  assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
+});
+
+test('a new revision retires the previous run and starts without its findings', () => {
+  const url = pr + '9';
+  const first = startReview({ ...review, url }, head, 1);
+  recordFinding(first.id, { body: 'Old finding' });
+  const revision = '2'.repeat(64);
+  saveDraft(url, revision, { body: 'Private note', anchor: null });
+
+  const next = startReview({ ...review, url, revision }, head, 2);
+
+  assert.deepEqual(next.findings, []);
+  assert.equal(reviewDrafts(url, review.revision).run?.complete, true);
+});
+
+test('only the active round accepts findings on the published side and hunk', () => {
+  const snapshot = { ...review, url: pr + '1' };
+  const first = startReview(snapshot, head, 1);
+  const next = startReview(snapshot, head, 2);
+  const anchor = { path: 'after.ts', side: 'new' as const, start: 2, end: 2 };
+
+  assert.throws(() => recordFinding(first.id, { body: 'Stale' }), /superseded/);
+  assert.throws(() => recordFinding(next.id, { body: 'Across hunks', anchor: { ...anchor, end: 9 } }), /hunk/);
+  assert.throws(() => recordFinding(next.id, { body: 'Deleted', anchor: { ...anchor, path: 'removed.ts' } }), /hunk/);
+  recordFinding(next.id, { body: 'Renamed', anchor });
+  recordFinding(next.id, { body: 'General' });
+  completeReview(next.id);
+
+  assert.throws(() => recordFinding(next.id, { body: 'Too late' }), /complete/);
+  assert.deepEqual(reviewDrafts(snapshot.url, review.revision).drafts.map(d => d.anchor), [anchor, null]);
+});
+
+test('a completed review with no findings is distinct from a missing or stale review', () => {
+  const snapshot = { ...review, url: pr + '2' };
+  const run = startReview(snapshot, head, 1);
+
+  completeReview(run.id);
+
+  assert.deepEqual(reviewDrafts(snapshot.url, review.revision), { run: { round: 1, complete: true }, drafts: [] });
+  assert.throws(() => startReview(snapshot, 'wrong', 2), /head changed/);
+  assert.throws(() => startReview({ ...snapshot, revision: 'different' }, head, 1), /new review round/);
+  assert.throws(() => recordFinding('other checkout', { body: 'Wrong' }), /missing/);
+});
+
+test('manual comments are included by default and scoped to the exact PR and patch', () => {
+  const url = pr + '3';
+  saveDraft(url, review.revision, { body: 'My draft', anchor: null });
+  const [draft] = reviewDrafts(url, review.revision).drafts;
+
+  assert.equal(draft.status, 'included');
+  assert.equal(draft.source, 'user');
+  assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
+  assert.throws(() => saveDraft(url, 'stale', draft), /changed/);
+  assert.deepEqual(reviewDrafts(url, 'stale').drafts, []);
 });
 
 test('reports request age using the database clock for polling backoff', () => {

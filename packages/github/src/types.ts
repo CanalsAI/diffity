@@ -1,3 +1,24 @@
+export interface ReviewAnchor {
+  path: string;
+  side: 'old' | 'new';
+  start: number;
+  end: number;
+}
+
+export interface ReviewDraft {
+  id: string;
+  source: 'agent' | 'user';
+  anchor: ReviewAnchor | null;
+  body: string;
+  status: 'pending' | 'included' | 'dismissed';
+  version: number;
+}
+
+export interface ReviewDrafts {
+  run?: { round: number; complete: boolean };
+  drafts: ReviewDraft[];
+}
+
 export interface GitHubRemote {
   owner: string;
   repo: string;

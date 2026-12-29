@@ -1,0 +1,107 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { parseDiff } from '@diffity/parser';
+import type { PublishedReview, ReviewAnchor, ReviewDraft, ReviewDrafts } from '@diffity/github';
+import { getDb } from './db.js';
+
+type Range = { path: string; oldStart: number; oldCount: number; newStart: number; newCount: number };
+type Run = { id: string; pr: string; revision: string; round: number; ranges: string | null };
+
+export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revision' | 'patch'>, head: string, round: number) {
+  if (review.head !== head) throw new Error('The PR head changed. Start a new review on the latest commit.');
+  if (!Number.isSafeInteger(round) || round < 1) throw new Error('Expected a positive review round');
+  const db = getDb();
+  const { url: pr, revision } = review;
+  const run = db.transaction(() => {
+    const last = db.prepare('SELECT * FROM pr_review_runs WHERE pr = ? ORDER BY round DESC LIMIT 1').get(pr) as Run | undefined;
+    if (last && last.round >= round) {
+      if (last.round !== round || last.revision !== revision) throw new Error('Start a new review round for this revision');
+      return { id: last.id, revision, complete: last.ranges === null };
+    }
+    // Validate later CLI writes against this patch, even on a detached or older checkout.
+    const ranges = parseDiff(review.patch).files.flatMap(file => file.hunks.map(
+      ({ oldStart, oldCount, newStart, newCount }) => ({
+        path: file.status === 'deleted' ? file.oldPath : file.newPath, oldStart, oldCount, newStart, newCount,
+      })));
+    db.prepare('UPDATE pr_review_runs SET ranges = NULL WHERE pr = ? AND ranges IS NOT NULL').run(pr);
+    const id = randomUUID();
+    db.prepare('INSERT INTO pr_review_runs (id, pr, head, revision, round, ranges) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, pr, head, revision, round, JSON.stringify(ranges));
+    return { id, revision, complete: false };
+  }).immediate();
+  const findings = run.complete ? [] : reviewDrafts(pr, revision).drafts
+    .filter(draft => draft.source === 'agent')
+    .map(({ anchor, body, status }) => ({ anchor, body, status }));
+  return { ...run, findings };
+}
+
+function checkBody(body: string) {
+  if (typeof body !== 'string' || !body.trim() || body.length > 65536) throw new Error('Expected a non-empty comment up to 65536 characters');
+  return body.trim();
+}
+
+function checkAnchor(anchor?: ReviewAnchor | null) {
+  if (anchor == null) return null;
+  const { path, side, start, end } = anchor;
+  if (!path || typeof path !== 'string' || (side !== 'new' && side !== 'old') ||
+    !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
+    throw new Error('Expected a file and a valid line range on the old or new side');
+  }
+  return { path, side, start, end };
+}
+
+function insert(pr: string, revision: string, source: ReviewDraft['source'], text: string, anchor: ReviewAnchor | null) {
+  const body = checkBody(text);
+  // Retry the same finding without overwriting edits or reintroducing dismissed drafts.
+  const id = source === 'agent'
+    ? createHash('sha256').update(JSON.stringify([pr, revision, anchor, body])).digest('hex')
+    : randomUUID();
+  getDb().prepare(`INSERT INTO pr_review_drafts (id, pr, revision, source, anchor, body, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+    .run(id, pr, revision, source, anchor && JSON.stringify(anchor), body, source === 'agent' ? 'pending' : 'included');
+  return id;
+}
+
+export function recordFinding(id: string, finding: { body: string; anchor?: ReviewAnchor }) {
+  const db = getDb();
+  return db.transaction(() => {
+    const run = db.prepare(`SELECT * FROM pr_review_runs r WHERE id = ? AND
+      round = (SELECT max(round) FROM pr_review_runs WHERE pr = r.pr)`).get(id) as Run | undefined;
+    if (!run?.ranges) throw new Error('Review is complete, superseded or missing in this checkout');
+    const anchor = checkAnchor(finding.anchor);
+    if (anchor) {
+      const ranges: Range[] = JSON.parse(run.ranges);
+      const { path, side, start, end } = anchor;
+      if (!ranges.some(r => r.path === path && start >= r[`${side}Start`] && end < r[`${side}Start`] + r[`${side}Count`])) {
+        throw new Error('Choose lines within one hunk of the published diff');
+      }
+    }
+    return insert(run.pr, run.revision, 'agent', finding.body, anchor);
+  }).immediate();
+}
+
+export function completeReview(id: string) {
+  const changed = getDb().prepare('UPDATE pr_review_runs SET ranges = NULL WHERE id = ?').run(id);
+  if (!changed.changes) throw new Error('Review not found in this checkout');
+}
+
+export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
+  const db = getDb();
+  const run = db.prepare('SELECT round, ranges IS NULL AS complete FROM pr_review_runs WHERE pr = ? AND revision = ? ORDER BY round DESC LIMIT 1')
+    .get(pr, revision) as { round: number; complete: number } | undefined;
+  const rows = db.prepare('SELECT id, source, anchor, body, status, version FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid')
+    .all(pr, revision) as (Omit<ReviewDraft, 'anchor'> & { anchor: string | null })[];
+  return {
+    run: run && { round: run.round, complete: !!run.complete },
+    drafts: rows.map(row => ({ ...row, anchor: row.anchor && JSON.parse(row.anchor) })),
+  };
+}
+
+export function saveDraft(pr: string, revision: string, input: Pick<ReviewDraft, 'body' | 'anchor'> | Omit<ReviewDraft, 'source' | 'anchor'>) {
+  if (!('id' in input)) return insert(pr, revision, 'user', input.body, checkAnchor(input.anchor));
+  const { status, version, id } = input;
+  if (!['pending', 'included', 'dismissed'].includes(status)) throw new Error('Invalid review status');
+  const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?, status = ?, version = version + 1
+    WHERE pr = ? AND revision = ? AND id = ? AND version = ?`).run(checkBody(input.body), status, pr, revision, id, version);
+  if (!result.changes) throw new Error('This draft changed. Check the latest version before saving.');
+  return id;
+}
