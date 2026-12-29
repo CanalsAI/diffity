@@ -5,6 +5,7 @@ import { apiFetch } from '../../lib/api';
 import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
 import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, reviewerAgentEnabled, agentMessage, defaultRequest, sendAgent, type Lines, type ThreadFollowUp } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
+import { ProgressLabel } from '../icons/spinner';
 import { CommentEditor } from './comment-form';
 import { commentLineLabel } from './comment-form-row';
 import { primaryActionClass, AgentProgress, SendToAgent, OpenAgent } from './agent-actions';
@@ -279,8 +280,9 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     onCancel?.();
   }
   const status = <>
-    {pending && <p role="status" className="text-xs">{(mutation.variables ?? current) === 'agent'
-      ? <AgentProgress>Sending to workspace agent…</AgentProgress> : 'Sending…'}</p>}
+    {pending && <p role="status" className="text-xs"><ProgressLabel>
+      {(mutation.variables ?? current) === 'agent' ? 'Sending to workspace agent…' : 'Sending…'}
+    </ProgressLabel></p>}
     {mode === 'unconfirmed' && quote == null && <p role="alert" className="text-xs text-deleted">
       GitHub may have received your comment. Check the PR before posting again.
     </p>}

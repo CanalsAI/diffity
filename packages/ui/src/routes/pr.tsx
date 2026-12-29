@@ -14,6 +14,7 @@ import type { Route } from './+types/pr';
 import { apiFetch } from '../lib/api';
 import { DiffView, type DiffViewHandle } from '../components/diff/diff-view';
 import { ChevronDownIcon } from '../components/icons/chevron-down-icon';
+import { ProgressLabel } from '../components/icons/spinner';
 import { GitHubIcon } from '../components/icons/github-icon';
 import { BranchBadge, DiffSummaryStats, ViewModeToggle } from '../components/layout/toolbar-controls';
 import { StaleDiffBanner } from '../components/layout/stale-diff-banner';
@@ -334,7 +335,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
       <ReviewDiff reviewing={reviewing} hidden={hidden} key={review.revision} review={review} viewport={viewport} banner={
         isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
-            Refreshing…
+            <ProgressLabel>Refreshing…</ProgressLabel>
           </span>
         ) : error && <StaleDiffBanner message={error.message} onRefresh={() => void refetch()} />
       } />
