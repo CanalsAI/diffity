@@ -8,9 +8,9 @@ const execFileAsync = promisify(execFile);
 export function getRemote(): { owner: string; repo: string } | null {
   try {
     const url = exec('git remote get-url origin');
-    const match = url.match(/github\.com[:/]([^/]+)\/([^/.]+)/);
+    const match = url.match(/github\.com[:/]([^/]+)\/([^/]+)/);
     if (match) {
-      return { owner: match[1], repo: match[2] };
+      return { owner: match[1], repo: match[2].replace(/\.git$/, '') };
     }
     return null;
   } catch {
