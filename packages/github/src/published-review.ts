@@ -216,13 +216,16 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
   return { ...review, patch, revision };
 }
-export async function getPublishedBlob(owner: string, repo: string, oid: string): Promise<string[] | null> {
+export async function getPublishedBlob(owner: string, repo: string, oid: string, read = publishedApi): Promise<string[] | null> {
   const query = `query($owner:String!, $repo:String!, $oid:String!) {
     repository(owner:$owner,name:$repo) { object(expression:$oid) { ... on Blob { text isTruncated } } }
   }`;
-  const response = await publishedApi('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
+  const response = await read('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
   const blob = JSON.parse(response).data.repository?.object;
-  return blob?.text != null && !blob.isTruncated ? blob.text.split('\n') : null;
+  if (blob?.text == null || blob.isTruncated) return null;
+  const lines: string[] = blob.text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
 }
 
 export type PublishedReviewResponse = Awaited<ReturnType<typeof getPublishedReview>>;
