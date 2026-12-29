@@ -73,7 +73,7 @@ describe('drafts from earlier revisions', () => {
     const exact = { ...draft, id: 'other', anchor: { ...anchor, side: 'old' as const } };
     const { previous, moves } = matchEarlierDrafts([changed], [exact, draft]);
 
-    expect(previous).toEqual([{ ...exact, currentLine: 3 }, { ...draft, checking: true }]);
+    expect(previous).toEqual([{ ...exact, current: { path: 'a.ts', end: 3 } }, { ...draft, checking: true }]);
     expect(moves.get(changed)?.map(m => m.id)).toEqual([draft.id]);
   });
 
@@ -82,16 +82,33 @@ describe('drafts from earlier revisions', () => {
     const [position] = verifyMoves(changed, moves.get(changed)!, old);
     const placed = placeThreads([changed], [], [], [{ ...draft, ...position }]);
 
-    expect(placed.inlineDrafts.get(changed.hunks[0].lines[2])).toEqual([{ ...draft, currentLine: 4 }]);
+    expect(placed.inlineDrafts.get(changed.hunks[0].lines[2])).toEqual([{ ...draft, current: { path: 'a.ts', end: 4 } }]);
     expect(placed.commentCounts.get('a.ts')).toBe(1);
     expect(placed.generalDrafts).toEqual([]);
+  });
+
+  it('places a draft on the renamed file while keeping its original anchor', () => {
+    const renamed = { ...changed, status: 'renamed' as const, newPath: 'b.ts' };
+    const { moves } = matchEarlierDrafts([renamed], [draft]);
+    const [position] = verifyMoves(renamed, moves.get(renamed)!, old);
+    const placed = placeThreads([renamed], [], [], [{ ...draft, ...position }]);
+
+    expect(placed.inlineDrafts.get(renamed.hunks[0].lines[2])).toEqual([{ ...draft, current: { path: 'b.ts', end: 4 } }]);
+    expect(placed.commentCounts).toEqual(new Map([['b.ts', 1]]));
+  });
+
+  it('keeps the draft in history when another file reuses the old path', () => {
+    const renamed = { ...changed, status: 'renamed' as const, newPath: 'b.ts' };
+    const exact = { ...draft, anchor: { ...anchor, start: 3, end: 4 } };
+
+    expect(matchEarlierDrafts([changed, renamed], [exact])).toEqual({ previous: [exact], moves: new Map() });
   });
 
   it('keeps ambiguous or unverifiable moves in history', () => {
     const { moves } = matchEarlierDrafts([changed], [draft]);
     const group = moves.get(changed)!;
-    expect(verifyMoves(changed, group, [...old, 'first', 'second'])[0].currentLine).toBeUndefined();
-    expect(verifyMoves(changed, group, null)[0].currentLine).toBeUndefined();
+    expect(verifyMoves(changed, group, [...old, 'first', 'second'])[0].current).toBeUndefined();
+    expect(verifyMoves(changed, group, null)[0].current).toBeUndefined();
   });
 
   it('does not fetch a blob just because the first line matches', () => {
@@ -108,7 +125,7 @@ describe('drafts from earlier revisions', () => {
 
     const { previous, moves } = matchEarlierDrafts([added], [draft, duplicate]);
 
-    expect(previous).toEqual([{ ...draft, currentLine: 2 }, duplicate]);
+    expect(previous).toEqual([{ ...draft, current: { path: 'a.ts', end: 2 } }, duplicate]);
     expect(moves.size).toBe(0);
   });
 

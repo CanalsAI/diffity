@@ -31,17 +31,19 @@ function earlierStatus(status: PreviousDraft['status']) {
 }
 
 export function EarlierDraftCard({ draft }: { draft: PreviousDraft }) {
-  const { id, source, head, anchor, body, status, currentLine } = draft;
-  const location = draft.checking ? 'Checking location…' : anchor && !currentLine ? 'Outdated' : 'Earlier revision';
-  return <div data-thread-id={currentLine ? id : undefined} data-unresolved-thread={currentLine ? '' : undefined}>
+  const { id, source, head, anchor, body, status, current } = draft;
+  const location = draft.checking ? 'Checking location…' : draft.retry ? 'Couldn’t check location'
+    : anchor && !current ? 'Outdated' : 'Earlier revision';
+  return <div data-thread-id={current ? id : undefined} data-unresolved-thread={current ? '' : undefined}>
     <CommentCard author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
       header={<span className="break-all text-xs text-text-secondary">
         <span className="whitespace-nowrap rounded-full bg-hover px-2 py-0.5 font-medium text-text">{earlierStatus(status)}</span>
         {status !== 'dismissed' && <> · <span className="whitespace-nowrap">{location}</span></>}
+        {draft.retry && <button className="ml-1 text-accent hover:underline" onClick={() => draft.retry?.()}>Retry</button>}
         {head && ' · ' + head.slice(0, 7)}
-        {anchor && !currentLine && <> · {anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.start !== anchor.end && '–' + anchor.end}</>}
+        {anchor && !current && <> · {anchor.path} · {anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.start !== anchor.end && '–' + anchor.end}</>}
       </span>}>
-      {!currentLine && anchor?.snippet && <pre className="mb-2 max-h-40 overflow-auto rounded bg-bg-secondary p-2 text-xs">{anchor.snippet}</pre>}
+      {!current && anchor?.snippet && <pre className="mb-2 max-h-40 overflow-auto rounded bg-bg-secondary p-2 text-xs">{anchor.snippet}</pre>}
       <MarkdownContent content={body} />
     </CommentCard>
   </div>;
@@ -62,12 +64,12 @@ export function EarlierDrafts({ drafts, error, onRetry, onJump }: {
     {!drafts && !error && <p role="status">Loading drafts…</p>}
     <p className="text-xs text-text-secondary">These drafts are read-only and excluded from this review.</p>
     {drafts?.map(draft => {
-      const { anchor, currentLine, id } = draft;
+      const { anchor, current, id } = draft;
       if (draft.status === 'dismissed') return null;
-      if (!currentLine || !anchor) return <EarlierDraftCard key={id} draft={draft} />;
-      return <button key={id} onClick={() => onJump(anchor.path, id)}
+      if (!current || !anchor) return <EarlierDraftCard key={id} draft={draft} />;
+      return <button key={id} onClick={() => onJump(current.path, id)}
         className="block w-full truncate rounded border border-border p-2 text-left text-sm hover:bg-hover">
-        <span className="text-accent">{anchor.path}:{anchor.side === 'old' && 'L'}{currentLine} ↗</span>{' '}
+        <span className="text-accent">{current.path}:{anchor.side === 'old' && 'L'}{current.end} ↗</span>{' '}
         <span className="text-xs text-text-secondary">{earlierStatus(draft.status)} · </span>{draft.body}
       </button>;
     })}

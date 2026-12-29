@@ -9,7 +9,8 @@ export function lineNumber(line: DiffLine, side: CommentSide) {
   return side === 'old' ? line.oldLineNumber : line.newLineNumber;
 }
 
-export type PreviousDraft = EarlierDraft & { currentLine?: number; checking?: boolean };
+type Location = { path: string; end: number };
+export type PreviousDraft = EarlierDraft & { current?: Location; checking?: boolean; retry?: () => void };
 
 type Move = { id: string; side: CommentSide; lines: string[]; end: number };
 
@@ -18,7 +19,7 @@ export function verifyMoves(file: DiffFile, moves: Move[], old: string[] | null)
   return moves.map(({ id, side, lines, end }) => {
     const source = side === 'old' ? old : updated;
     const match = source && uniqueMatch(source, lines);
-    return { id, currentLine: match === end - lines.length + 1 ? end : undefined };
+    return { id, current: match === end - lines.length + 1 ? { path: getFilePath(file), end } : undefined };
   });
 }
 
@@ -31,11 +32,14 @@ export function matchEarlierDrafts(files: DiffFile[], drafts: EarlierDraft[]) {
     // Older clients can omit the snippet or truncate it at 4096 characters.
     if (draft.status === 'dismissed' || !anchor?.snippet?.trim() || anchor.snippet.length >= 4096) return draft;
     const { side, start, end, snippet } = anchor;
-    const file = files.find(f => getFilePath(f) === anchor.path);
-    if (!file) return draft;
+    // A rename can leave a different file at the original path. Never guess between them.
+    const candidates = files.filter(f => getFilePath(f) === anchor.path || (f.status === 'renamed' && f.oldPath === anchor.path));
+    if (candidates.length !== 1) return draft;
+    const [file] = candidates;
+    const path = getFilePath(file);
     if (!visible.has(file)) visible.set(file, indexLines(file.hunks, []));
     const lines = visible.get(file)![side];
-    if (readRange(lines, start, end) === snippet) return { ...draft, currentLine: end };
+    if (readRange(lines, start, end) === snippet) return { ...draft, current: { path, end } };
 
     const parts = snippet.split('\n');
     if (parts.length !== end - start + 1) return draft;
@@ -46,7 +50,7 @@ export function matchEarlierDrafts(files: DiffFile[], drafts: EarlierDraft[]) {
       moved = n + parts.length - 1;
     }
     if (!moved) return draft;
-    if (file.status === 'added' || file.status === 'deleted') return { ...draft, currentLine: moved };
+    if (file.status === 'added' || file.status === 'deleted') return { ...draft, current: { path, end: moved } };
     const group = moves.get(file) ?? [];
     group.push({ id: draft.id, side, lines: parts, end: moved });
     moves.set(file, group);
@@ -71,22 +75,22 @@ export function placeThreads(files: DiffFile[], threads: PublishedThread[], draf
       if (line) return line;
     }
   }
-  function placeDraft(draft: ReviewDraft | PreviousDraft, end: number) {
+  function placeDraft(draft: ReviewDraft | PreviousDraft, { path, end }: Location) {
     const { anchor } = draft;
-    const file = anchor && files.find(file => getFilePath(file) === anchor.path);
+    const file = anchor && files.find(file => getFilePath(file) === path);
     const line = file && findLine(file, anchor.side, end);
     if (!line || !anchor) return false;
     inlineDrafts.set(line, [...(inlineDrafts.get(line) ?? []), draft]);
-    openInlineFiles.add(anchor.path);
-    commentCounts.set(anchor.path, (commentCounts.get(anchor.path) ?? 0) + 1);
+    openInlineFiles.add(path);
+    commentCounts.set(path, (commentCounts.get(path) ?? 0) + 1);
     return true;
   }
   for (const draft of drafts) {
     if (draft.status === 'dismissed') dismissed.push(draft);
-    else if (!draft.anchor || !placeDraft(draft, draft.anchor.end)) generalDrafts.push(draft);
+    else if (!draft.anchor || !placeDraft(draft, draft.anchor)) generalDrafts.push(draft);
   }
   for (const draft of previous) {
-    if (draft.currentLine) placeDraft(draft, draft.currentLine);
+    if (draft.current) placeDraft(draft, draft.current);
   }
   for (const thread of threads) {
     if (thread.isOutdated) {

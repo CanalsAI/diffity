@@ -103,22 +103,24 @@ async function publishedOldLines(queryClient: QueryClient, prUrl: string, file: 
 function useEarlierDrafts(files: DiffFile[], review: PublishedReview, drafts: EarlierDraft[] | undefined, hidden: boolean) {
   const client = useQueryClient();
   const { previous, moves } = useMemo(() => matchEarlierDrafts(files, drafts ?? []), [files, drafts]);
+  const groups = Array.from(moves);
   const checked = useQueries({
-    queries: Array.from(moves, ([file, group]) => ({
+    queries: groups.map(([file, group]) => ({
       queryKey: ['draft-moves', review.url, review.revision, group.map(d => d.id)],
-      enabled: !hidden, retry: false,
-      queryFn: async () => {
-        const old = await publishedOldLines(client, review.url, file).catch(() => null);
-        return verifyMoves(file, group, old);
-      },
+      enabled: !hidden, retry: 1,
+      queryFn: async () => verifyMoves(file, group, await publishedOldLines(client, review.url, file)),
     })),
-    combine: results => results.flatMap(result => result.data ?? []),
+    combine: results => results.flatMap((result, i) => {
+      if (result.data) return result.data;
+      if (!result.isError || result.isFetching) return [];
+      return groups[i][1].map(({ id }) => ({ id, current: undefined, retry: result.refetch }));
+    }),
   });
   return useMemo(() => {
     if (!drafts) return undefined;
     if (!checked.length) return previous;
-    const positions = new Map(checked.map(({ id, currentLine }) => [id, currentLine]));
-    return previous.map(d => positions.has(d.id) ? { ...d, currentLine: positions.get(d.id), checking: false } : d);
+    const positions = new Map(checked.map(position => [position.id, position]));
+    return previous.map(d => positions.has(d.id) ? { ...d, ...positions.get(d.id), checking: false } : d);
   }, [drafts, previous, checked]);
 }
 
