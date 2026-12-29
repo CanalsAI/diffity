@@ -1,3 +1,4 @@
+import { allowReviewRetry, publishDrafts } from './submit-review.js';
 import { parsePublishedPr, PublishedRevisions } from './published-pr.js';
 import { earlierDrafts, reviewDrafts, saveDraft } from './review-drafts.js';
 import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, publishSuggestion } from './pr-requests.js';
@@ -52,6 +53,7 @@ import {
   matchesPublishedRepository,
   writePublishedReview,
   UnconfirmedComment,
+  UnconfirmedReview,
   getReviewCommentCount,
   pushComments as pushGitHubComments,
   pullComments as pullGitHubComments,
@@ -476,7 +478,8 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           res.setHeader('Cache-Control', 'no-store');
           const agentHead = url.searchParams.get('agentHead');
           const drafts = url.searchParams.get('drafts');
-          const action = drafts !== null ? 'drafts' : agentHead !== null ? 'agent' : 'github';
+          const submit = url.searchParams.get('submit');
+          const action = submit !== null ? 'submit' : drafts !== null ? 'drafts' : agentHead !== null ? 'agent' : 'github';
           const write = req.method === 'POST' && req.headers['x-diffity-action'] === action;
           if ((!write && req.method !== 'GET') || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
             sendError(res, 403, 'Expected a same-origin review request');
@@ -490,6 +493,27 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
           }
           const { owner, repo, number } = match;
           const origin = githubRemote.owner + '/' + githubRemote.repo;
+          if (submit !== null) {
+            const current = publishedRevisions.get(pr);
+            if (!write || drafts !== null || agentHead !== null || !current || current.revision !== submit) {
+              sendError(res, 409, 'Refresh the PR before submitting a review.');
+              return;
+            }
+            try {
+              const input = JSON.parse(await readBody(req));
+              if (input.allowRetry === true) {
+                allowReviewRetry(current.url, submit);
+              } else {
+                const review = await getPublishedReview(owner, repo, number);
+                if (!review.revision || review.url !== current.url) throw new Error('Refresh the PR before submitting.');
+                await publishDrafts(review, submit, input);
+              }
+              sendJson(res, reviewDrafts(current.url, submit));
+            } catch (error) {
+              sendError(res, error instanceof UnconfirmedReview ? 502 : 400, (error as Error).message);
+            }
+            return;
+          }
           if (drafts !== null) {
             // Drafts are local to this checkout. Never fall through to a GitHub action.
             if (!/^[a-f0-9]{64}$/.test(drafts) || agentHead !== null) {

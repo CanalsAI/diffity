@@ -1,3 +1,4 @@
+import { FinishReview } from '../components/comments/finish-review';
 import { DraftCard, DraftsUrl, Discussion, EarlierDraftCard, EarlierDrafts, useReviewDrafts, type LineReceipt } from '../components/comments/review-drafts';
 import { toast } from 'sonner';
 import { AgentProgress, OpenAgent } from '../components/comments/agent-actions';
@@ -531,8 +532,9 @@ function ReviewDiff({ review, viewport, banner, conflict, reviewing, hidden }: {
                 {data.run.complete ? 'Agent finished' : <AgentProgress>Agent reviewing…</AgentProgress>}
               </span>}
               {data?.run && ' · '}
-              Private review{data && ' · ' + data.drafts.filter(d => d.status === 'included').length + ' included'}
+              Private review
             </span>}
+            {reviewing && data && <FinishReview review={review} data={data} hasEdits={() => !!drafts && hasDraft(drafts)} />}
           </div>
           {conflict}
         </div>

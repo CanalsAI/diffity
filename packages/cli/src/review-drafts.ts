@@ -109,12 +109,13 @@ export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
   const db = getDb();
   const run = db.prepare('SELECT round, ranges IS NULL AS complete FROM pr_review_runs WHERE pr = ? AND revision = ? ORDER BY round DESC LIMIT 1')
     .get(pr, revision) as { round: number; complete: number } | undefined;
-  const earlierCount = db.prepare('SELECT count(*) FROM pr_review_drafts WHERE pr = ? AND revision != ?')
+  const earlierCount = db.prepare("SELECT count(*) FROM pr_review_drafts WHERE pr = ? AND revision != ? AND status != 'submitted'")
     .pluck().get(pr, revision) as number;
   const rows = db.prepare(`SELECT id, source, json_remove(anchor, '$.snippet') AS anchor, body, status, restore_status AS restoreStatus, version
-    FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid`)
+    FROM pr_review_drafts WHERE pr = ? AND revision = ? AND status != 'submitted' ORDER BY rowid`)
     .all(pr, revision) as (Omit<ReviewDraft, 'anchor'> & { anchor: string | null })[];
   return {
+    ...(db.prepare('SELECT 1 FROM pr_submissions WHERE pr = ? AND revision = ? AND started < unixepoch() - 60').get(pr, revision) ? { unconfirmed: true } : {}),
     earlierCount,
     run: run && { round: run.round, complete: !!run.complete },
     drafts: rows.map(row => ({ ...row, anchor: row.anchor && JSON.parse(row.anchor) })),
@@ -124,7 +125,7 @@ export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
 export function earlierDrafts(pr: string, revision: string): EarlierDraft[] {
   const rows = getDb().prepare(`SELECT id, source, anchor, body, status,
     (SELECT head FROM pr_review_runs WHERE pr = d.pr AND revision = d.revision LIMIT 1) AS head
-    FROM pr_review_drafts d WHERE pr = ? AND revision != ? ORDER BY rowid DESC`)
+    FROM pr_review_drafts d WHERE pr = ? AND revision != ? AND status != 'submitted' ORDER BY rowid DESC`)
     .all(pr, revision) as (Omit<EarlierDraft, 'anchor'> & { anchor: string | null })[];
   return rows.map(row => ({ ...row, anchor: row.anchor && JSON.parse(row.anchor) }));
 }

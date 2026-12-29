@@ -21,6 +21,7 @@ export interface EarlierDraft extends Pick<ReviewDraft, 'id' | 'source' | 'statu
 }
 
 export interface ReviewDrafts {
+  unconfirmed?: boolean;
   earlierCount: number;
   run?: { round: number; complete: boolean };
   drafts: ReviewDraft[];
@@ -67,4 +68,10 @@ export interface PushResult {
   skipped: number;
   failed: number;
   errors: string[];
+}
+
+export interface ReviewSubmission {
+  event: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
+  body: string;
+  drafts: { id: string; version: number }[];
 }

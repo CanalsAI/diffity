@@ -85,6 +85,14 @@ function migrateDb(db: Database.Database): void {
       UNIQUE (pr, round)
     );
 
+    CREATE TABLE IF NOT EXISTS pr_submissions (
+      pr TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      started INTEGER,
+      PRIMARY KEY (pr, revision)
+    );
+
     CREATE TABLE IF NOT EXISTS pr_review_drafts (
       id TEXT PRIMARY KEY,
       pr TEXT NOT NULL,
