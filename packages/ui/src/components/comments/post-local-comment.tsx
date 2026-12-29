@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { pushCommentsToGitHub, type GitHubDetails } from '../../lib/api';
+import { ProgressLabel } from '../icons/spinner';
 import { GENERAL_THREAD_FILE_PATH, isThreadResolved, type CommentThread } from './types';
 
 export const LocalPullRequest = createContext<GitHubDetails | null>(null);
@@ -35,7 +36,7 @@ function PostButton({ thread, pr }: { thread: CommentThread; pr: GitHubDetails }
     {posted === body ? <a href={pr.prUrl} target="_blank" rel="noreferrer" className="text-accent">Posted on GitHub</a> :
       <button disabled={pending} className="text-accent hover:underline" onClick={() => {
         if (!client.isMutating({ mutationKey: key })) post.mutate();
-      }}>{pending ? 'Posting…' : 'Post to GitHub'}</button>}
+      }}>{pending ? <ProgressLabel>Posting…</ProgressLabel> : 'Post to GitHub'}</button>}
     {post.error && <p role="alert" className="text-deleted">{post.error.message}</p>}
   </div>;
 }

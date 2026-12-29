@@ -15,6 +15,7 @@ import { useFileSyntax } from '../../hooks/use-file-syntax';
 import { HunkBlock } from '../diff/hunk-block';
 import type { PublishedAction, PublishedThread } from '@diffity/github';
 import { formatRelativeTime } from './comment-bubble';
+import { ProgressLabel } from '../icons/spinner';
 import { ChevronDownIcon } from '../icons/chevron-down-icon';
 
 const bugbotFooter = /\n<sup>Reviewed by \[Cursor Bugbot\]\([^()\n]+\) for commit [a-f0-9]+\. Configure \[here\]\([^()\n]+\)\.<\/sup>\s*$/i;
@@ -142,6 +143,9 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
                 <button autoFocus className="text-text-secondary hover:underline" onClick={cancelChange}>Cancel</button>
                 <button className="font-medium text-deleted hover:underline" onClick={() => update.mutate(active)}>Delete on GitHub</button>
               </div>}
+            {update.isPending && <p role="status" className="text-xs">
+              <ProgressLabel>{active.kind === 'edit' ? 'Saving on GitHub…' : 'Deleting on GitHub…'}</ProgressLabel>
+            </p>}
             {update.error && <p role="alert" className="text-xs text-deleted">{update.error.message}</p>}
           </fieldset>}
         </div>;
