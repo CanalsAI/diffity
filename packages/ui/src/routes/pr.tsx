@@ -1,11 +1,12 @@
+import { DraftCard, DraftsUrl, Discussion, useReviewDrafts, type LineReceipt } from '../components/comments/review-drafts';
 import { toast } from 'sonner';
-import { OpenAgent } from '../components/comments/agent-actions';
+import { AgentProgress, OpenAgent } from '../components/comments/agent-actions';
 import { reviewHistoryOnly, sendAgent, UnconfirmedDelivery } from '../lib/pr-agent';
 import { AgentReview, AgentAnswers, ReviewStale, type Answer } from '../components/comments/pr-agent-review';
 import { CommentRow } from '../components/comments/comment-form-row';
 import { CommentDraftContext, useCommentDraftState } from '../components/comments/comment-drafts';
-import { PrActions, PrivateConversation, ReviewContext, savedReceipt, type Receipt } from '../components/comments/pr-actions';
-import type { CommentSide } from '../components/comments/types';
+import { PrActions, PrivateConversation, ReviewContext, savedReceipt } from '../components/comments/pr-actions';
+import { GENERAL_THREAD_FILE_PATH, type CommentSide } from '../components/comments/types';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
 import { skipToken, useMutation, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { Link, useLocation, useRouteError, useSearchParams } from 'react-router';
@@ -34,7 +35,7 @@ import { lineNumber, selectedLines, placeThreads } from '../lib/pr-review';
 import { DiffLine } from '../components/diff/diff-line';
 import { useTheme } from '../hooks/use-theme';
 
-import type { PublishedReview, PublishedReviewResponse, PublishedThread } from '@diffity/github';
+import type { PublishedReview, PublishedReviewResponse, PublishedThread, ReviewDraft } from '@diffity/github';
 import { reviewHost, useReviewHost } from '../hooks/use-review-host';
 import { useAutoCollapse } from '../hooks/use-auto-collapse';
 import { FileFrame, type FileFrameProps } from '../components/diff/file-block';
@@ -66,14 +67,13 @@ function BackToCheckout() {
 }
 
 type Selection = { header: string; side: CommentSide; from: number; to: number; dragging: boolean };
-type LineReceipt = { anchor: ReturnType<typeof selectedLines>; note: Receipt; replies?: Receipt[] };
 
-function privateConversations(answers?: Map<string, Answer>) {
+function privateConversations(reviewing: boolean, answers?: Map<string, Answer>) {
   const byFile = new Map<string, LineReceipt[]>();
   const roots = new Map<string, LineReceipt>();
   for (const answer of Array.from(answers?.values() ?? []).reverse()) {
     const anchor = answer.selection;
-    if (!anchor) continue;
+    if (!anchor || (anchor.reviewer && !reviewing)) continue;
     const note = savedReceipt(answer);
     if (!note) continue;
     const parent = anchor.replyTo && roots.get(anchor.replyTo);
@@ -82,21 +82,24 @@ function privateConversations(answers?: Map<string, Answer>) {
     } else {
       const entry = { anchor, note };
       roots.set(note.id, entry);
-      const notes = byFile.get(anchor.path) ?? [];
+      const key = anchor.reviewer?.finding?.id ?? anchor.reviewer?.threadUrl ?? anchor.path;
+      const notes = byFile.get(key) ?? [];
       notes.push(entry);
-      byFile.set(anchor.path, notes);
+      byFile.set(key, notes);
     }
   }
   return byFile;
 }
 
 function FileDiff(props: FileFrameProps & {
-  saved?: LineReceipt[];
+  privateNotes: Map<string, LineReceipt[]>;
   prUrl: string;
   inline: Map<Line, PublishedThread[]>;
+  inlineDrafts: Map<Line, ReviewDraft[]>;
   fileThreads?: PublishedThread[];
 }) {
-  const { file, prUrl, viewMode: mode, inline, fileThreads } = props;
+  const { file, prUrl, viewMode: mode, inline, fileThreads, inlineDrafts } = props;
+  const reviewing = !!useContext(DraftsUrl);
   const queryClient = useQueryClient();
   const loadOldLines = useCallback(async () => {
     const blob = file.oldBlob ?? file.newBlob;
@@ -111,7 +114,8 @@ function FileDiff(props: FileFrameProps & {
   }, [queryClient, prUrl, file]);
   const path = getFilePath(file);
   const review = useContext(ReviewContext)!;
-  const notesKey = ['pr-line-notes', review.url, review.revision, path];
+  const saved = props.privateNotes.get(path);
+  const notesKey = [reviewing ? 'reviewer-line-notes' : 'pr-line-notes', review.url, review.revision, path];
   const storageKey = JSON.stringify(notesKey);
   // A file can unmount and remount while its agent request is in flight.
   const { data: localNotes = [] } = useQuery<LineReceipt[]>({
@@ -123,14 +127,14 @@ function FileDiff(props: FileFrameProps & {
   // Keep receipts from older workspaces and sends that have not appeared in the answers query yet.
   const notes = useMemo(() => {
     const merged = new Map(localNotes.map(item => [item.note.id, item]));
-    for (const item of props.saved ?? []) {
+    for (const item of saved ?? []) {
       const local = merged.get(item.note.id);
       const replies = new Map(item.replies?.map(reply => [reply.id, reply]));
       for (const reply of local?.replies ?? []) replies.set(reply.id, reply);
       merged.set(item.note.id, { ...item, note: local?.note ?? item.note, replies: [...replies.values()] });
     }
     return [...merged.values()];
-  }, [props.saved, localNotes]);
+  }, [saved, localNotes]);
   const notesByLine = useMemo(() => {
     const index = { old: new Map<number, LineReceipt[]>(), new: new Map<number, LineReceipt[]>() };
     for (const item of notes) {
@@ -152,7 +156,7 @@ function FileDiff(props: FileFrameProps & {
   }
   function startSelection(header: string, side: CommentSide, n: number, dragging = true) {
     // Keep the only editor for this file attached to the lines its draft refers to.
-    if (drafts?.has('line:' + path + ':draft')) return editor.current?.focus();
+    if (drafts?.has('line:' + path + ':draft') || drafts?.has('line:' + path + ':asking')) return editor.current?.focus();
     select({ header, side, from: n, to: n, dragging });
     if (!dragging) return;
     const drag = new AbortController();
@@ -184,7 +188,8 @@ function FileDiff(props: FileFrameProps & {
       const right = line.newLineNumber == null ? undefined : notesByLine.new.get(line.newLineNumber);
       const receipts = left && right ? left.concat(right) : left ?? right;
       const threads = inline.get(line);
-      if (!anchor && !receipts?.length && !threads) return null;
+      const findings = inlineDrafts.get(line);
+      if (!anchor && !receipts?.length && !threads && !findings) return null;
       return <Fragment key={line.oldLineNumber + ':' + line.newLineNumber}>{threads?.map(thread => {
         const split = mode === 'split';
         const background = getLineBg(line.type);
@@ -192,24 +197,31 @@ function FileDiff(props: FileFrameProps & {
           {split && thread.diffSide !== 'LEFT' && <td colSpan={2} />}
           <td colSpan={split ? 1 : 2} className={background + ' border-r border-border-muted'} />
           <td colSpan={split ? 1 : 2} className={background + ' px-3 py-2 [&>article]:max-w-3xl'}>
-            <Thread thread={thread} />
+            <Thread thread={thread} notes={props.privateNotes.get(thread.url)} />
           </td>
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
       })}
+        {findings?.map(draft => <CommentRow key={draft.id} side={draft.anchor!.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
+          <DraftCard draft={draft} notes={props.privateNotes.get(draft.id)}
+            lines={selectedLines(file, hunk, draft.anchor!.side, draft.anchor!.start, draft.anchor!.end)} />
+        </CommentRow>)}
         {receipts?.map(({note, replies, anchor}) => (
           <CommentRow key={note.id} side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
-            <div id={'private-' + note.id}><PrivateConversation note={note} replies={replies} lines={anchor} onReply={reply =>
+            <div id={'private-' + note.id}>{reviewing ? <Discussion notes={[{ anchor, note, replies }]} /> :
+              <PrivateConversation note={note} replies={replies} lines={anchor} onReply={reply =>
               updateNotes(items => [...items.filter(item => item.note.id !== note.id),
-                { anchor, note, replies: [...(replies ?? []), reply] }])} /></div>
+                { anchor, note, replies: [...(replies ?? []), reply] }])} />}</div>
           </CommentRow>
         ))}
         {anchor && <CommentRow side={anchor.side} colSpan={mode === 'split' ? 2 : 4} viewMode={mode}>
-          <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} textareaRef={editor} onCancel={() => select(current => current === selection ? null : current)}
+          {reviewing ? <DraftCard key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor}
+            textareaRef={editor} onCancel={() => select(current => current === selection ? null : current)} />
+          : <PrActions key={JSON.stringify([anchor.start, anchor.end, anchor.side])} lines={anchor} textareaRef={editor} onCancel={() => select(current => current === selection ? null : current)}
             onSent={note => {
               updateNotes(items => [...items, { anchor, note }]);
               select(current => current === selection ? null : current);
-            }} />
+            }} />}
         </CommentRow>}
       </Fragment>;
     }
@@ -233,7 +245,7 @@ function FileDiff(props: FileFrameProps & {
       )}
       beforeRows={fileThreads && (
         <div className="border-t border-border px-3 py-2 [&>article]:max-w-3xl">
-          {fileThreads.map(thread => <Thread key={thread.url} thread={thread} />)}
+          {fileThreads.map(thread => <Thread key={thread.url} thread={thread} notes={props.privateNotes.get(thread.url)} />)}
         </div>
       )}
       renderRows={tokens => file.hunks.map(hunk => renderHunk(hunk, tokens))}
@@ -241,8 +253,14 @@ function FileDiff(props: FileFrameProps & {
   );
 }
 
-function MergeConflict({ review, resolution, refresh }: {
+function hasDraft(drafts: Map<string, unknown>) {
+  return [...drafts.keys()].some(key => key.endsWith(':draft') || key.endsWith(':selection') ||
+    key.startsWith('quote:') || key.startsWith('change:') || key.startsWith('suggestion:'));
+}
+
+function MergeConflict({ review, canResolve, resolution, refresh }: {
   review: PublishedReview;
+  canResolve: boolean;
   resolution: UseMutationResult<'sent' | 'queued', Error, PublishedReview>;
   refresh?: (options: { cancelRefetch: boolean }) => void;
 }) {
@@ -269,7 +287,7 @@ function MergeConflict({ review, resolution, refresh }: {
   if (checking && !waiting) return null;
   // The PR may have resolved and conflicted again between refreshes.
   const changed = requested && (requested.head !== review.head || requested.base !== review.base);
-  const agent = reviewHost() && !reviewHistoryOnly() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
+  const agent = canResolve && reviewHost() && !reviewHistoryOnly() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
   return <div role="status" className="flex min-h-11 min-w-0 items-center justify-between gap-2.5 border-t border-deleted/45 bg-deleted/8 px-4 py-1 font-sans text-xs @lg:border-t-0 @lg:border-l">
     <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium whitespace-nowrap text-deleted">
       <svg className="size-4 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -312,13 +330,11 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const drafts = useMemo(() => new Map<string, unknown>(), [review.url, review.revision]);
   function wouldDiscardDraft(next: PublishedReview): boolean {
     // A new revision remounts the entire diff, including files scrolled out of view.
-    if (next.revision !== review.revision && [...drafts.keys()].some(key =>
-      key.endsWith(':draft') || key.endsWith(':selection') || key.startsWith('quote:') ||
-      key.startsWith('change:') || key.startsWith('suggestion:'))) return true;
+    if (next.revision !== review.revision && hasDraft(drafts)) return true;
     // A new reply can invalidate an edited suggestion even when the code is identical.
     return review.threads.some(thread => {
       const editing = [...drafts.keys()].some(key => key.startsWith('follow-up:' + thread.url + ':') && key.endsWith(':draft')) ||
-        drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
+        drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url) || drafts.has('ask:' + thread.url + ':draft');
       if (!editing && !drafts.has('thread:' + thread.url + ':draft') && !drafts.has('quote:' + thread.url)) return false;
       const updated = next.threads.find(t => t.url === thread.url);
       if (!updated || (updated.isOutdated && updated.isResolved)) return true;
@@ -345,8 +361,9 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
     <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
-      <ReviewDiff key={review.revision} review={review} viewport={viewport}
-        conflict={conflict && <MergeConflict review={review} resolution={resolution} refresh={hidden ? undefined : refetch} />}
+      <ReviewDiff hidden={hidden} key={review.revision} review={review} viewport={viewport}
+        conflict={conflict && <MergeConflict review={review} canResolve={review.viewerDidAuthor}
+          resolution={resolution} refresh={hidden ? undefined : refetch} />}
         banner={isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
             <ProgressLabel>Refreshing…</ProgressLabel>
@@ -357,23 +374,28 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   </CommentDraftContext>;
 }
 
-function ReviewDiff({ review, viewport, banner, conflict }: {
+function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
+  hidden: boolean;
   conflict: React.ReactNode;
   review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null>; banner: React.ReactNode;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const reviewing = !review.viewerDidAuthor;
   const { revision } = review;
   const diff = useMemo(() => {
     const parsed = parseDiff(review.patch, { includeBlobIds: true });
     return { ...parsed, revision, files: sortFilesByTree(parsed.files) };
   }, [review.patch, revision]);
   const { files } = diff;
-  const { inline, fileThreads, commentCounts, openInlineFiles, conversation, earlier } = useMemo(() => placeThreads(files, review.threads), [files, review.threads]);
+  const { url, data, error } = useReviewDrafts(review, reviewing, hidden);
+  const { inline, inlineDrafts, generalDrafts, dismissed, fileThreads, commentCounts, openInlineFiles, conversation, earlier } =
+    useMemo(() => placeThreads(files, review.threads, data?.drafts), [files, review.threads, data?.drafts]);
   const answers = useContext(AgentAnswers);
-  const privateNotes = useMemo(() => privateConversations(answers), [answers]);
+  const privateNotes = useMemo(() => privateConversations(reviewing, answers), [answers, reviewing]);
   const [openedConversation, setOpenedConversation] = useState(false);
   const [openedEarlier, setOpenedEarlier] = useState(false);
-  const conversationCount = conversation.length + earlier.length;
+  const questions = privateNotes.get(GENERAL_THREAD_FILE_PATH);
+  const conversationCount = conversation.length + earlier.length + generalDrafts.length + (questions?.length ?? 0);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   function initialViewed() {
     try {
@@ -396,14 +418,14 @@ function ReviewDiff({ review, viewport, banner, conflict }: {
   }
   const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
-    filesWithComments: commentCounts,
+    filesWithComments: commentCounts, commentsLoading: reviewing && !data && !error,
   });
   const { reviewedFiles } = sidebarProps;
   useEffect(() => {
     try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
   }, [viewedKey, revision, reviewedFiles]);
 
-  return <ReviewContext.Provider value={review}><div className="flex h-screen flex-col bg-bg text-text">
+  return <ReviewContext.Provider value={review}><DraftsUrl value={url}><div className="flex h-screen flex-col bg-bg text-text">
     <header className="relative z-40 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-bg-secondary px-4 py-1.5 font-sans text-xs">
       <div className="flex min-w-0 max-w-full items-center gap-2.5">
         <h1 className="min-w-0">
@@ -426,6 +448,7 @@ function ReviewDiff({ review, viewport, banner, conflict }: {
       </div>
     </header>
     <div className="relative">{banner}</div>
+    {error && <p role="alert" className="px-4 py-1 text-sm text-deleted">{error.message}</p>}
     {files.length !== review.fileCount && <p className="px-4 py-1 text-sm">Showing {files.length} of {review.fileCount} changed files. <a href={review.url + '/files'} className="text-accent" target="_blank" rel="noreferrer">View on GitHub</a></p>}
     <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
       {!!files.length && <div className="col-start-1 row-start-2 flex min-h-0 sm:row-span-2 sm:row-start-1"><Sidebar {...sidebarProps} files={files} commentCountsByFile={commentCounts}
@@ -440,15 +463,28 @@ function ReviewDiff({ review, viewport, banner, conflict }: {
             className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 px-4 text-base font-semibold whitespace-nowrap hover:bg-hover">
             <ChevronDownIcon className={'size-5 shrink-0' + (openedConversation ? '' : ' -rotate-90')} />
             Conversation ({conversationCount})
+            {reviewing && <span className="ml-auto text-right text-xs whitespace-normal font-medium text-text-secondary">
+              {data?.run && <span role="status" className={data.run.complete ? undefined : 'text-accent'}>
+                {data.run.complete ? 'Agent finished' : <AgentProgress>Agent reviewing…</AgentProgress>}
+              </span>}
+              {data?.run && ' · '}
+              Private review{data && ' · ' + data.drafts.filter(d => d.status === 'included').length + ' included'}
+            </span>}
           </button>
           {conflict}
         </div>
         {openedConversation && <div className="space-y-2 px-4 pb-3">
-          <PrActions />
-          {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
+          {reviewing ? <DraftCard /> : <PrActions />}
+          <Discussion notes={questions} />
+          {generalDrafts.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}
+          {!!dismissed.length && <details className="space-y-2">
+            <summary className="cursor-pointer text-sm">Dismissed drafts ({dismissed.length})</summary>
+            {dismissed.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}
+          </details>}
+          {conversation.map(thread => <Thread key={thread.url} thread={thread} notes={privateNotes.get(thread.url)} hunkTheme={theme} />)}
           {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
             <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
-            {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
+            {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} notes={privateNotes.get(thread.url)} hunkTheme={theme} />)}
           </details>}
         </div>}
       </div>
@@ -457,14 +493,14 @@ function ReviewDiff({ review, viewport, banner, conflict }: {
           positionKey={'diffity-position:pr:' + review.url}
           renderFile={props => {
             const path = getFilePath(props.file);
-            return <FileDiff {...props} prUrl={review.url} saved={privateNotes.get(path)} inline={inline} fileThreads={fileThreads.get(path)}
+            return <FileDiff {...props} prUrl={review.url} privateNotes={privateNotes} inline={inline} inlineDrafts={inlineDrafts} fileThreads={fileThreads.get(path)}
               forceRenderLargeDiff={props.forceRenderLargeDiff || openInlineFiles.has(path)} />;
           }}
         />
       ) : <p role="status" className="p-4">{review.fileCount ? 'GitHub did not provide any file patches.' : 'No changed files.'}</p>}</div>
     </div>
     {showHelp && <ShortcutModal onClose={() => setShowHelp(false)} />}
-  </div></ReviewContext.Provider>;
+  </div></DraftsUrl></ReviewContext.Provider>;
 }
 
 export function ErrorBoundary() {

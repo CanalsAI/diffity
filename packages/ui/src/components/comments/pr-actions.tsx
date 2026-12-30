@@ -3,7 +3,7 @@ import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-quer
 import type { PublishedAction, PublishedReview, PublishedThread } from '@diffity/github';
 import { apiFetch } from '../../lib/api';
 import { AgentAnswers, ReviewStale, type Answer } from './pr-agent-review';
-import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, agentMessage, defaultRequest, sendAgent, type Lines, type ThreadFollowUp } from '../../lib/pr-agent';
+import { UnconfirmedDelivery, canAddress, canReply, conversationVersion, addressReview, answersUrl, privateAction, reviewDraftsEnabled, reviewerAgentEnabled, agentMessage, defaultRequest, sendAgent, type Lines, type ThreadFollowUp } from '../../lib/pr-agent';
 import { reviewHost } from '../../hooks/use-review-host';
 import { ProgressLabel } from '../icons/spinner';
 import { CommentEditor } from './comment-form';
@@ -99,7 +99,7 @@ function RetryFollowUp({ request }: { request: string }) {
 }
 
 export function PrivateConversation(props:
-  | { lines: Lines; note: Receipt; replies?: Receipt[]; onReply: (reply: Receipt) => void }
+  | { lines: Lines; note: Receipt; replies?: Receipt[]; onReply?: (reply: Receipt) => void }
   | { thread: PublishedThread; answer: Answer; note?: Receipt; earlier: boolean }
 ) {
   const answers = useContext(AgentAnswers);
@@ -120,7 +120,9 @@ export function PrivateConversation(props:
   const latest = turns.at(-1)!;
   const conversation = turns.flatMap(({ note, answer }) =>
     answer?.summary ? [{ question: note?.body ?? defaultRequest, answer: answer.summary }] : []);
-  const ready = !earlier && reviewDraftsEnabled() && conversation.length === turns.length;
+  const reviewer = 'lines' in props && props.lines.reviewer;
+  const authorActions = useContext(ReviewContext)!.viewerDidAuthor && reviewDraftsEnabled();
+  const ready = !earlier && (reviewer ? reviewerAgentEnabled() : authorActions) && conversation.length === turns.length;
   const editing = ready && replyTo === latest.answer?.request;
   const open = ready && !editing ? () => setReplyTo(latest.answer!.request) : undefined;
   return <div className="space-y-2">
@@ -129,16 +131,17 @@ export function PrivateConversation(props:
           onReply={turn === latest ? open : undefined} />
       : turn.answer?.summary && <PrivateAnswer key={turn.answer.request} summary={turn.answer.summary}
           earlier={earlier} onReply={turn === latest ? open : undefined} />)}
-    {'thread' in props && !earlier && reviewDraftsEnabled() && latest.answer && !latest.answer.confirmed &&
+    {'thread' in props && !earlier && authorActions && latest.answer && !latest.answer.confirmed &&
       <RetryFollowUp request={latest.answer.request} />}
     {editing && <PrActions followUpTo={id} textareaRef={editor} {...('thread' in props
       ? { threadReply: { replyTo: latest.answer!.request, thread: { ...props.thread, version: conversationVersion(props.thread) } } }
       : { lines: { ...props.lines, conversation } })}
-      onCancel={() => setReplyTo(null)} onSent={reply => { if ('lines' in props) props.onReply(reply); setReplyTo(null); }} />}
+      onCancel={() => setReplyTo(null)} onSent={reply => { if ('lines' in props) props.onReply?.(reply); setReplyTo(null); }} />}
   </div>;
 }
 
-export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef, quote, setQuote, onSent, onCancel }: {
+export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef, quote, setQuote, onSent, onCancel, onAsk }: {
+  onAsk?: () => void;
   followUpTo?: string;
   threadReply?: ThreadFollowUp;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -146,13 +149,15 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
-  const agent = !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
+  const agent = lines?.reviewer ? reviewerAgentEnabled() : review.viewerDidAuthor && !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
   const key = JSON.stringify(['review-action', review.url, review.revision, followUpTo ?? thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = followUpTo ? 'agent' : lines ? (agent ? 'agent' : 'github') : null;
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
-  const target = followUpTo ? 'follow-up:' + followUpTo : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
+  const target = followUpTo ? 'follow-up:' + followUpTo
+    : lines?.reviewer ? 'ask:' + (lines.reviewer.finding?.id ?? lines.reviewer.threadUrl ?? lines.path)
+    : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
   const [receipt, setReceipt] = useState<{ key: string; note: Receipt; replaces?: string } | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null'); } catch { return null; }
@@ -170,7 +175,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
-  const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
+  const suggestion = review.viewerDidAuthor && answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
     canReply(thread) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(thread && 'suggestion:' + thread.url, null);
   const outdatedEdit = edit && answers && (!suggestion || edit.storage !== storage);
@@ -214,7 +219,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         const text = draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
         try {
-          delivery = reviewDraftsEnabled()
+          delivery = lines?.reviewer || reviewDraftsEnabled()
             ? await addressReview(review, threadReply ?? (thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }), draft.trim())
                 .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
             : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
@@ -286,6 +291,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
     {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
   </>;
+  if (lines?.reviewer && (!agent || current !== 'agent')) return null;
   if ((lines || threadReply) && current) {
     return <fieldset disabled={pending} className="min-w-0 space-y-2">
       <CommentEditor
@@ -293,10 +299,10 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         textareaRef={textareaRef}
         autoFocus
         maxLength={65536}
-        lineLabel={followUpTo || !lines ? undefined : commentLineLabel(lines.start, lines.end)}
+        lineLabel={followUpTo || !lines || lines.reviewer ? undefined : commentLineLabel(lines.start, lines.end)}
         ariaLabel={current === 'agent' ? 'Instructions for workspace agent' : reply}
         placeholder={followUpTo ? 'Ask a follow-up privately' : current === 'agent' ? 'Ask your workspace agent privately' : 'Leave a comment on GitHub'}
-        submitLabel={current === 'agent' ? 'Send to agent' : reply}
+        submitLabel={lines?.reviewer ? 'Ask agent' : current === 'agent' ? 'Send to agent' : reply}
         submitDisabled={needsRefresh}
         body={draft}
         onChange={setDraft}
@@ -317,7 +323,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
             void client.invalidateQueries({ queryKey: ['published-review', review.url] });
           }}>Copy draft and refresh</button>
         )}
-        {agent && !followUpTo && !draft.trim() && (
+        {agent && !lines?.reviewer && !followUpTo && !draft.trim() && (
           <button className={secondary} onClick={() => setMode(current === 'agent' ? 'github' : 'agent')}>
             {current === 'agent' ? 'Write on GitHub instead' : 'Ask agent privately'}
           </button>
@@ -374,6 +380,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
           disabled={!!stale || sendingAll} onClick={() => submit('agent')}
           instructionsDisabled={sendingAll} onInstructions={() => setMode('agent')}
         />}
+        {onAsk && <button className={secondary} disabled={!!stale} onClick={onAsk}>Ask agent privately</button>}
         {canReply(thread) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
         {thread?.id && thread.viewerCanUnresolve && thread.isResolved && <button className={secondary} onClick={() => submit('unresolve')}>Unresolve on GitHub</button>}

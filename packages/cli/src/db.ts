@@ -93,6 +93,7 @@ function migrateDb(db: Database.Database): void {
       anchor TEXT,
       body TEXT NOT NULL,
       status TEXT NOT NULL,
+      restore_status TEXT,
       version INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX IF NOT EXISTS pr_drafts_by_revision ON pr_review_drafts(pr, revision);
@@ -124,6 +125,9 @@ function migrateDb(db: Database.Database): void {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('pr_requests') WHERE name = 'created'").get()) {
     db.exec('ALTER TABLE pr_requests ADD COLUMN created INTEGER');
     db.exec('UPDATE pr_requests SET created = unixepoch()');
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('pr_review_drafts') WHERE name = 'restore_status'").get()) {
+    db.exec('ALTER TABLE pr_review_drafts ADD COLUMN restore_status TEXT');
   }
   db.exec("DELETE FROM pr_requests WHERE summary IS NULL AND created < unixepoch('now', '-1 day')");
 }

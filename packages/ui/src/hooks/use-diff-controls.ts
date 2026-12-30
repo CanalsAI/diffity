@@ -11,6 +11,7 @@ interface DiffControls {
   diff: ParsedDiff;
   diffViewRef: RefObject<DiffViewHandle | null>;
   autoCollapse: boolean;
+  commentsLoading?: boolean;
   filesWithComments?: ReadonlyMap<string, number>;
   setViewMode: (mode: ViewMode) => void;
   initialViewed?: () => Set<string>;
@@ -27,7 +28,7 @@ function updatePaths(previous: Set<string>, paths: string[], add: boolean) {
 }
 
 export function useDiffControls({
-  diff, diffViewRef, autoCollapse, filesWithComments, setViewMode, initialViewed, persistViewed,
+  diff, diffViewRef, autoCollapse, filesWithComments, commentsLoading, setViewMode, initialViewed, persistViewed,
 }: DiffControls) {
   const mainRef = useRef<HTMLElement>(null);
   const [selectedFile, setActiveFile] = useState<string | null>(null);
@@ -43,6 +44,17 @@ export function useDiffControls({
   });
   const manuallyToggledRef = useRef(new Set<string>());
   const previous = useRef({ files, autoCollapse });
+
+  // Only the initial comment load can open auto-collapsed files. Keep manual
+  // choices per file so restoring one file doesn't suppress drafts in another.
+  const toggledWhileLoading = useRef(commentsLoading ? new Set<string>() : null);
+  useEffect(() => {
+    const toggled = toggledWhileLoading.current;
+    if (commentsLoading || !toggled) return;
+    toggledWhileLoading.current = null;
+    const toOpen = [...filesWithComments?.keys() ?? []].filter(path => !toggled.has(path) && !reviewedFiles.has(path));
+    if (toOpen.length) setCollapsedFiles(prev => updatePaths(prev, toOpen, false));
+  }, [commentsLoading, filesWithComments, reviewedFiles]);
 
   useEffect(() => {
     if (previous.current.files === files && previous.current.autoCollapse === autoCollapse) return;
@@ -84,6 +96,7 @@ export function useDiffControls({
   }, []);
 
   const handleToggleCollapse = useCallback((path: string) => {
+    toggledWhileLoading.current?.add(path);
     const toggled = manuallyToggledRef.current;
     if (toggled.has(path)) {
       toggled.delete(path);
@@ -195,6 +208,7 @@ export function useDiffControls({
       if (activeFile) handleToggleCollapse(activeFile);
     },
     onCollapseAll: () => {
+      toggledWhileLoading.current = null;
       const allPaths = files.map(getFilePath);
       const anyExpanded = allPaths.some((p) => !collapsedFiles.has(p));
       manuallyToggledRef.current = new Set();

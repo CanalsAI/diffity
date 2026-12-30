@@ -88,7 +88,7 @@ export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
   const db = getDb();
   const run = db.prepare('SELECT round, ranges IS NULL AS complete FROM pr_review_runs WHERE pr = ? AND revision = ? ORDER BY round DESC LIMIT 1')
     .get(pr, revision) as { round: number; complete: number } | undefined;
-  const rows = db.prepare('SELECT id, source, anchor, body, status, version FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid')
+  const rows = db.prepare('SELECT id, source, anchor, body, status, restore_status AS restoreStatus, version FROM pr_review_drafts WHERE pr = ? AND revision = ? ORDER BY rowid')
     .all(pr, revision) as (Omit<ReviewDraft, 'anchor'> & { anchor: string | null })[];
   return {
     run: run && { round: run.round, complete: !!run.complete },
@@ -100,8 +100,10 @@ export function saveDraft(pr: string, revision: string, input: Pick<ReviewDraft,
   if (!('id' in input)) return insert(pr, revision, 'user', input.body, checkAnchor(input.anchor));
   const { status, version, id } = input;
   if (!['pending', 'included', 'dismissed'].includes(status)) throw new Error('Invalid review status');
-  const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?, status = ?, version = version + 1
-    WHERE pr = ? AND revision = ? AND id = ? AND version = ?`).run(checkBody(input.body), status, pr, revision, id, version);
+  const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?,
+    restore_status = CASE WHEN ? = 'dismissed' THEN coalesce(restore_status, status) END,
+    status = ?, version = version + 1 WHERE pr = ? AND revision = ? AND id = ? AND version = ?`)
+    .run(checkBody(input.body), status, status, pr, revision, id, version);
   if (!result.changes) throw new Error('This draft changed. Check the latest version before saving.');
   return id;
 }
