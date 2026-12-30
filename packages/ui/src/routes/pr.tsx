@@ -1,4 +1,4 @@
-import { FinishReview } from '../components/comments/finish-review';
+import { FinishReview, ReviewSummaryProvider } from '../components/comments/finish-review';
 import { DraftCard, DraftsUrl, Discussion, EarlierDraftCard, EarlierDrafts, useReviewDrafts, type LineReceipt } from '../components/comments/review-drafts';
 import { toast } from 'sonner';
 import { AgentProgress, OpenAgent } from '../components/comments/agent-actions';
@@ -386,9 +386,9 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
       `Resolve the merge conflicts in ${review.url}. Preserve the intent of both branches. If anything is ambiguous, ask me before proceeding. Run the relevant checks, then commit and push the resolution to the PR branch.`),
     onError: error => { toast.error(error.message); },
   });
-  return <CommentDraftContext value={drafts}>
+  return <ReviewSummaryProvider key={review.url}><CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
-    <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
+    <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch}>
       <ReviewDiff hidden={hidden} key={review.revision} review={review} viewport={viewport}
         conflict={conflict && <MergeConflict review={review} canResolve={review.viewerDidAuthor}
           resolution={resolution} refresh={hidden ? undefined : refetch} />}
@@ -399,7 +399,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
         ) : error && <StaleDiffBanner message={error.message} onRefresh={() => void refetch()} />
       } />
     </AgentReview>
-  </CommentDraftContext>;
+  </CommentDraftContext></ReviewSummaryProvider>;
 }
 
 function ReviewDiff({ review, viewport, banner, conflict, hidden }: {

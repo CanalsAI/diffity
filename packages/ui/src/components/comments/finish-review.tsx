@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { PublishedReview, ReviewDrafts, ReviewSubmission } from '@diffity/github';
@@ -9,7 +9,14 @@ import { ProgressLabel } from '../icons/spinner';
 import { primaryActionClass } from './agent-actions';
 import { ReviewStale } from './pr-agent-review';
 import { DraftsUrl } from './review-drafts';
-import { useCommentDraftState } from './comment-drafts';
+
+type Summary = { revision: string; original: string; body: string };
+const SummaryContext = createContext<[Summary | null, (edit: Summary | null) => void] | null>(null);
+
+export function ReviewSummaryProvider({ children }: { children: ReactNode }) {
+  const summary = useState<Summary | null>(null);
+  return <SummaryContext value={summary}>{children}</SummaryContext>;
+}
 
 export function FinishReview({ review, data, hasEdits }: {
   review: PublishedReview;
@@ -23,9 +30,10 @@ export function FinishReview({ review, data, hasEdits }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const included = data.drafts.filter(d => d.status === 'included');
   const [preview, setPreview] = useState<typeof included | null>(null);
-  const [edit, setEdit] = useCommentDraftState<{ original: string; body: string } | null>('finish:summary', null);
+  const [edit, setEdit] = useContext(SummaryContext)!;
   const original = preview?.filter(d => !d.anchor).map(d => d.body).join('\n\n') ?? '';
-  const body = edit?.original === original ? edit.body : original;
+  const current = edit?.revision === review.revision && edit.original === original;
+  const body = current ? edit.body : original;
   const [event, setEvent] = useState<ReviewSubmission['event']>('COMMENT');
   const changed = preview && (preview.length !== included.length ||
     preview.some((d, i) => d.id !== included[i]?.id || d.version !== included[i]?.version));
@@ -83,13 +91,17 @@ export function FinishReview({ review, data, hasEdits }: {
         <label className="block">
           <span className="font-semibold">Review summary</span>
           <textarea value={body} disabled={send.isPending} rows={4} maxLength={65536}
-            onChange={e => setEdit(e.target.value === original ? null : { original, body: e.target.value })}
+            onChange={e => setEdit(e.target.value === original ? null : { revision: review.revision, original, body: e.target.value })}
             placeholder="Leave a comment"
             className="mt-2 block w-full rounded-md border border-text-muted/60 bg-bg-secondary p-3 focus:border-accent focus:outline-1 focus:outline-accent" />
         </label>
-        {edit?.body && edit.original !== original && <details className="text-sm">
-          <summary className="cursor-pointer text-accent">General comments changed. View your previous summary</summary>
+        {edit?.body && !current && <details className="text-sm">
+          <summary className="cursor-pointer text-accent">
+            {edit.revision === review.revision ? 'General comments changed.' : 'The PR changed.'} View your previous summary
+          </summary>
           <p className="mt-1 whitespace-pre-wrap break-words">{edit.body}</p>
+          {!body && <button className="mt-1 text-accent hover:underline" disabled={send.isPending}
+            onClick={() => setEdit({ revision: review.revision, original, body: edit.body })}>Use previous summary</button>}
         </details>}
         {inline.length > 0 && <details open={inline.length === 1} className="group/preview rounded-lg border border-border bg-bg-secondary">
           <summary className="cursor-pointer rounded-lg px-3 py-2.5 font-semibold hover:bg-hover">
