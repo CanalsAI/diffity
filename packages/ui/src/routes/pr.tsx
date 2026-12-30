@@ -358,7 +358,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const drafts = useMemo(() => new Map<string, unknown>(), [review.url, review.revision]);
   function wouldDiscardDraft(next: PublishedReview): boolean {
     // A new revision remounts the entire diff, including files scrolled out of view.
-    if (next.revision !== review.revision && hasDraft(drafts)) return true;
+    if (next.revision !== review.revision && (hasDraft(drafts) || document.querySelector('#finish-review[open]'))) return true;
     // A new reply can invalidate an edited suggestion even when the code is identical.
     return review.threads.some(thread => {
       const editing = [...drafts.keys()].some(key => key.startsWith('follow-up:' + thread.url + ':') && key.endsWith(':draft')) ||

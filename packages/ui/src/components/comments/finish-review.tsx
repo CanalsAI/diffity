@@ -22,13 +22,15 @@ export function FinishReview({ review, data, hasEdits }: {
   const saving = useIsMutating({ mutationKey: ['save-draft', url] });
   const dialog = useRef<HTMLDialogElement>(null);
   const included = data.drafts.filter(d => d.status === 'included');
-  const [preview, setPreview] = useCommentDraftState<typeof included | null>('finish:draft', null);
-  const [body, setBody] = useState('');
+  const [preview, setPreview] = useState<typeof included | null>(null);
+  const [edit, setEdit] = useCommentDraftState<{ original: string; body: string } | null>('finish:summary', null);
+  const original = preview?.filter(d => !d.anchor).map(d => d.body).join('\n\n') ?? '';
+  const body = edit?.original === original ? edit.body : original;
   const [event, setEvent] = useState<ReviewSubmission['event']>('COMMENT');
   const changed = preview && (preview.length !== included.length ||
     preview.some((d, i) => d.id !== included[i]?.id || d.version !== included[i]?.version));
   const inline = preview?.filter(d => d.anchor) ?? [];
-  const blocked = stale || review.pendingReview || changed || saving || body.length > 65536 ||
+  const blocked = !preview || stale || review.pendingReview || changed || saving || body.length > 65536 ||
     (!body.trim() && (event === 'REQUEST_CHANGES' || (event === 'COMMENT' && !inline.length) || preview?.some(d => !d.anchor)));
 
   const send = useMutation({
@@ -44,6 +46,7 @@ export function FinishReview({ review, data, hasEdits }: {
       await client.cancelQueries({ queryKey: [url] });
       client.setQueryData([url], updated);
       if ('allowRetry' in input) return;
+      setEdit(null);
       dialog.current?.close();
       toast.success('Review submitted to GitHub.');
       void client.invalidateQueries({ queryKey: ['published-review'] });
@@ -58,7 +61,6 @@ export function FinishReview({ review, data, hasEdits }: {
     }
     send.reset();
     setPreview(included);
-    setBody(included.filter(d => !d.anchor).map(d => d.body).join('\n\n'));
     setEvent('COMMENT');
     dialog.current?.showModal();
   }
@@ -68,8 +70,8 @@ export function FinishReview({ review, data, hasEdits }: {
     <button className={primaryActionClass + ' relative'} disabled={!!saving || !!stale} onClick={open}>
       Finish review ({included.length})
     </button>
-    <dialog ref={dialog} aria-label="Finish review" onCancel={e => { if (send.isPending) e.preventDefault(); }}
-      onClose={() => setPreview(null)}
+    <dialog id="finish-review" ref={dialog} aria-label="Finish review" onCancel={e => { if (send.isPending) e.preventDefault(); }}
+      onClose={e => { if (!e.currentTarget.open) setPreview(null); }}
       className="m-auto max-h-[92dvh] w-[min(40rem,94vw)] flex-col overflow-hidden rounded-xl border border-text-muted/50 text-sm shadow-xl backdrop:bg-black/60 open:flex">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-text-muted/40 bg-bg-secondary px-5 py-3">
         <h2 className="break-all text-lg font-semibold">Finish review on <a className="text-accent hover:underline"
@@ -80,10 +82,15 @@ export function FinishReview({ review, data, hasEdits }: {
       <div className="space-y-3 overflow-y-auto [scrollbar-gutter:stable_both-edges] px-5 py-4">
         <label className="block">
           <span className="font-semibold">Review summary</span>
-          <textarea value={body} onChange={e => setBody(e.target.value)} disabled={send.isPending} rows={4} maxLength={65536}
+          <textarea value={body} disabled={send.isPending} rows={4} maxLength={65536}
+            onChange={e => setEdit(e.target.value === original ? null : { original, body: e.target.value })}
             placeholder="Leave a comment"
             className="mt-2 block w-full rounded-md border border-text-muted/60 bg-bg-secondary p-3 focus:border-accent focus:outline-1 focus:outline-accent" />
         </label>
+        {edit?.body && edit.original !== original && <details className="text-sm">
+          <summary className="cursor-pointer text-accent">General comments changed. View your previous summary</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words">{edit.body}</p>
+        </details>}
         {inline.length > 0 && <details open={inline.length === 1} className="group/preview rounded-lg border border-border bg-bg-secondary">
           <summary className="cursor-pointer rounded-lg px-3 py-2.5 font-semibold hover:bg-hover">
             {inline.length} inline {inline.length === 1 ? 'comment' : 'comments'} selected
