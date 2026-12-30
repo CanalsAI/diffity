@@ -85,6 +85,7 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
       client.setQueryData([url], updated);
       if ('allowRetry' in input) return;
       setEdit(null);
+      setEvent('COMMENT');
       dialog.current?.close();
       toast.success('Review submitted to GitHub.');
       void client.invalidateQueries({ queryKey: ['published-review'] });
@@ -118,7 +119,6 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
     save.reset();
     send.reset();
     setPreview(included);
-    setEvent('COMMENT');
     dialog.current?.showModal();
   }
 
