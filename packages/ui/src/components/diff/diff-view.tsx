@@ -103,6 +103,44 @@ export function DiffView({
     overscan: VIRTUALIZER_OVERSCAN,
   });
 
+  // A single virtual item can span many screens. Track the row being read so
+  // a reply below it doesn't scroll the entire file by the height of the reply.
+  const reading = useRef<{ element: Element; file: Element; offset: number } | null>(null);
+  function rememberRow(main: HTMLElement) {
+    const rect = main.getBoundingClientRect();
+    const focused = document.activeElement;
+    // Sticky file controls stay put even when the code underneath them moves.
+    const bounds = focused && focused !== main && main.contains(focused) && !focused.closest('.sticky')
+      ? focused.getBoundingClientRect() : null;
+    const hit = bounds && bounds.bottom > rect.top && bounds.top < rect.bottom
+      ? focused
+      : document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    // Skip tables inside messages that may be replaced. Track an active
+    // editor directly since it can move within the thread.
+    const thread = hit?.closest('[data-thread-id]') ?? hit;
+    const element = hit instanceof HTMLTextAreaElement ? hit : thread?.closest('tr') ?? thread;
+    const file = element?.closest('[data-index]');
+    reading.current = element && file ? {
+      element, file, offset: element.getBoundingClientRect().top - file.getBoundingClientRect().top,
+    } : null;
+  }
+
+  useEffect(() => {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _, view) => {
+      const top = view.scrollOffset ?? 0;
+      if (item.start >= top) return false;
+      const anchor = reading.current;
+      if (item.end <= top) return true;
+      if (!anchor?.element.isConnected) return false;
+      if (view.elementsCache.get(item.key) !== anchor.file) return true;
+      const offset = anchor.element.getBoundingClientRect().top - anchor.file.getBoundingClientRect().top;
+      if (view.scrollElement) view.scrollElement.scrollTop += offset - anchor.offset;
+      anchor.offset = offset;
+      return false;
+    };
+    return () => { virtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined; };
+  }, [virtualizer]);
+
   const restoringPosition = useRef(false);
   const lastRestoredPositionKey = useRef<string | undefined>(undefined);
   const positionRevision = useRef(0);
@@ -388,7 +426,11 @@ export function DiffView({
         }
       }}
       onScroll={handleScroll}
-      onScrollEnd={savePendingPosition}
+      onFocus={event => rememberRow(event.currentTarget)}
+      onScrollEnd={event => {
+        rememberRow(event.currentTarget);
+        savePendingPosition();
+      }}
       className="flex-1 overflow-y-auto pb-12"
     >
       <div className="py-2" style={{ paddingTop, paddingBottom }}>
