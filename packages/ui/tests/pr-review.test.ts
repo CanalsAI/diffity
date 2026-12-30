@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { PublishedThread } from '@diffity/github';
+import type { EarlierDraft, PublishedThread } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { placeThreads } from '../src/lib/pr-review';
+import { matchEarlierDrafts, placeThreads, verifyMoves } from '../src/lib/pr-review';
 
 const [file] = parseDiff([
   'diff --git a/old.ts b/new.ts', 'rename from old.ts', 'rename to new.ts',
@@ -57,5 +57,87 @@ describe('published review diff', () => {
     expect(earlier).toEqual([outdated]);
     expect(conversation).toEqual([unanchored, general]);
     expect(inline.get(hunk.lines[2])).toEqual([resolved]);
+  });
+});
+
+describe('drafts from earlier revisions', () => {
+  const [changed] = parseDiff([
+    'diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts',
+    '@@ -2,2 +2,3 @@', '+added', ' first', ' second',
+  ].join('\n')).files;
+  const anchor = { path: 'a.ts', side: 'new' as const, start: 2, end: 3, snippet: 'first\nsecond' };
+  const draft: EarlierDraft = { id: 'd', head: 'previous', body: 'Check', source: 'agent', status: 'pending', anchor };
+  const old = ['hidden', 'first', 'second', 'last'];
+
+  it('shows exact matches immediately, even while another draft needs verification', () => {
+    const exact = { ...draft, id: 'other', anchor: { ...anchor, side: 'old' as const } };
+    const { previous, moves } = matchEarlierDrafts([changed], [exact, draft]);
+
+    expect(previous).toEqual([{ ...exact, current: { path: 'a.ts', end: 3 } }, { ...draft, checking: true }]);
+    expect(moves.get(changed)?.map(m => m.id)).toEqual([draft.id]);
+  });
+
+  it('places a unique moved range on its last matching line and keeps the original anchor', () => {
+    const { moves } = matchEarlierDrafts([changed], [draft]);
+    const [position] = verifyMoves(changed, moves.get(changed)!, old);
+    const placed = placeThreads([changed], [], [], [{ ...draft, ...position }]);
+
+    expect(placed.inlineDrafts.get(changed.hunks[0].lines[2])).toEqual([{ ...draft, current: { path: 'a.ts', end: 4 } }]);
+    expect(placed.commentCounts.get('a.ts')).toBe(1);
+    expect(placed.generalDrafts).toEqual([]);
+  });
+
+  it('places a draft on the renamed file while keeping its original anchor', () => {
+    const renamed = { ...changed, status: 'renamed' as const, newPath: 'b.ts' };
+    const { moves } = matchEarlierDrafts([renamed], [draft]);
+    const [position] = verifyMoves(renamed, moves.get(renamed)!, old);
+    const placed = placeThreads([renamed], [], [], [{ ...draft, ...position }]);
+
+    expect(placed.inlineDrafts.get(renamed.hunks[0].lines[2])).toEqual([{ ...draft, current: { path: 'b.ts', end: 4 } }]);
+    expect(placed.commentCounts).toEqual(new Map([['b.ts', 1]]));
+  });
+
+  it('keeps the draft in history when another file reuses the old path', () => {
+    const renamed = { ...changed, status: 'renamed' as const, newPath: 'b.ts' };
+    const exact = { ...draft, anchor: { ...anchor, start: 3, end: 4 } };
+
+    expect(matchEarlierDrafts([changed, renamed], [exact])).toEqual({ previous: [exact], moves: new Map() });
+  });
+
+  it('keeps ambiguous or unverifiable moves in history', () => {
+    const { moves } = matchEarlierDrafts([changed], [draft]);
+    const group = moves.get(changed)!;
+    expect(verifyMoves(changed, group, [...old, 'first', 'second'])[0].current).toBeUndefined();
+    expect(verifyMoves(changed, group, null)[0].current).toBeUndefined();
+  });
+
+  it('does not fetch a blob just because the first line matches', () => {
+    const partial = { ...draft, anchor: { ...anchor, snippet: 'first\nchanged' } };
+    expect(matchEarlierDrafts([changed], [partial])).toEqual({ previous: [partial], moves: new Map() });
+  });
+
+  it('places moves in added files directly and skips duplicate matches', () => {
+    const [added] = parseDiff([
+      'diff --git a/a.ts b/a.ts', 'new file mode 100644', '--- /dev/null', '+++ b/a.ts',
+      '@@ -0,0 +1,4 @@', '+first', '+second', '+first', '+last',
+    ].join('\n')).files;
+    const duplicate = { ...draft, id: 'other', anchor: { ...anchor, end: 2, snippet: 'first' } };
+
+    const { previous, moves } = matchEarlierDrafts([added], [draft, duplicate]);
+
+    expect(previous).toEqual([{ ...draft, current: { path: 'a.ts', end: 2 } }, duplicate]);
+    expect(moves.size).toBe(0);
+  });
+
+  it('keeps dismissed, missing, incomplete and unmatched snippets out of the current review', () => {
+    const history: EarlierDraft[] = [
+      { ...draft, status: 'dismissed' }, { ...draft, anchor: null },
+      ...[undefined, 'changed', 'first', ' ', 'x'.repeat(4096)].map(snippet => ({ ...draft, anchor: { ...anchor, snippet } })),
+    ];
+    const { previous, moves } = matchEarlierDrafts([changed], history);
+
+    expect(previous).toEqual(history);
+    expect(placeThreads([changed], [], [], previous)).toEqual(placeThreads([changed], []));
+    expect(moves.size).toBe(0);
   });
 });

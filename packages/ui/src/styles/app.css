@@ -116,6 +116,27 @@ dialog {
   background: var(--color-text-muted);
 }
 
+/* Center for the expanded height (27rem of controls + up to 24rem of comments)
+   so the preview toggle stays under the pointer when the list opens. */
+dialog:has(.review-preview) {
+  margin-top: max(4dvh, 50dvh - 25.5rem);
+}
+
+.review-preview {
+  scrollbar-width: auto;
+  scrollbar-color: var(--color-text-muted) var(--color-bg-tertiary);
+}
+@supports selector(::-webkit-scrollbar) {
+  .review-preview { scrollbar-color: auto; }
+  .review-preview::-webkit-scrollbar { width: 12px; }
+  .review-preview::-webkit-scrollbar-track { background: var(--color-bg-tertiary); }
+  .review-preview::-webkit-scrollbar-thumb {
+    background: var(--color-text-muted);
+    border: 2px solid var(--color-bg-tertiary);
+    border-radius: 6px;
+  }
+}
+
 .scrollbar-none {
   scrollbar-width: none;
 }

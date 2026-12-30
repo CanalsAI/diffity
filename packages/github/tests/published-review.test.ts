@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getPublishedReview, matchesPublishedRepository } from '../src/published-review.js';
+import { getPublishedBlob, getPublishedReview, matchesPublishedRepository } from '../src/published-review.js';
+
+test('published blobs preserve blank lines without inventing one at EOF', async () => {
+  const lines = (text: string) => getPublishedBlob('org', 'repo', '1234', async () =>
+    JSON.stringify({ data: { repository: { object: { text, isTruncated: false } } } }));
+
+  assert.deepEqual(await lines('first\n\ncontext\nfirst\n'), ['first', '', 'context', 'first']);
+  assert.deepEqual(await lines('first\n\n'), ['first', '']);
+  assert.deepEqual(await lines('first'), ['first']);
+  assert.deepEqual(await lines(''), []);
+});
 
 test('a renamed checkout must still resolve to the published repository or its fork', async () => {
   const read = async (...args: string[]) => {

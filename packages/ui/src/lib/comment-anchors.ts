@@ -50,7 +50,7 @@ export function matchingPatchLines(file: DiffFile | undefined, thread: CommentTh
   return lines;
 }
 
-function uniqueMatch(lines: string[], snippet: string[]) {
+export function uniqueMatch(lines: string[], snippet: string[]) {
   let match: number | undefined;
   for (let i = 0; i <= lines.length - snippet.length; i++) {
     if (lines[i] !== snippet[0] || !snippet.every((line, offset) => lines[i + offset] === line)) continue;

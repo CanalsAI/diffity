@@ -1,3 +1,5 @@
+import { publishDrafts, resolveSubmission } from '../src/submit-review.js';
+import { UnconfirmedReview } from '@diffity/github';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -5,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
-import { startReview, recordFinding, completeReview, reviewDrafts, saveDraft } from '../src/review-drafts.js';
+import { startReview, recordFinding, completeReview, earlierDrafts, reviewDrafts, saveDraft } from '../src/review-drafts.js';
 import { closeDb, getDb } from '../src/db.js';
 import { answerRequest, createRequest, getAnswers, publishSuggestion, readRequest } from '../src/pr-requests.js';
 
@@ -57,18 +59,37 @@ test('agent retries preserve private edits and selection across restarts and rev
   const [draft] = reviewDrafts(pr, review.revision).drafts;
   assert.equal(draft.status, 'pending');
   saveDraft(pr, review.revision, { ...draft, body: 'Edited', status: 'dismissed' });
+  getDb().prepare("UPDATE pr_review_drafts SET anchor = json_remove(anchor, '$.snippet') WHERE id = ?").run(id);
   closeDb();
 
   const resumed = startReview(review, head, 1);
   assert.equal(resumed.id, run.id);
   assert.deepEqual(resumed.findings, [{ anchor: finding.anchor, body: 'Edited', status: 'dismissed' }]);
   assert.equal(recordFinding(run.id, finding), id);
+  assert.equal(earlierDrafts(pr, 'later')[0].anchor?.snippet, 'a\nb');
   completeReview(run.id);
   const next = startReview(review, head, 2);
   assert.equal(recordFinding(next.id, finding), id);
 
   assert.deepEqual(reviewDrafts(pr, review.revision).drafts, [{ ...draft, body: 'Edited', status: 'dismissed', restoreStatus: 'pending', version: 2 }]);
   assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
+});
+
+test('resuming a review with only hunk bounds restores the original snippet', () => {
+  const url = pr + '80';
+  const snapshot = { ...review, url };
+  const run = startReview(snapshot, head, 1);
+  getDb().prepare('UPDATE pr_review_runs SET ranges = ? WHERE id = ?')
+    .run('[{"path":"removed.ts","oldStart":1,"oldCount":2}]', run.id);
+
+  const finding = { body: 'Why?', anchor: { path: 'removed.ts', side: 'old' as const, start: 2, end: 2 } };
+  assert.throws(() => recordFinding(run.id, finding), /review-start/);
+  assert.deepEqual(reviewDrafts(url, snapshot.revision).drafts, []);
+  const resumed = startReview(snapshot, head, 1);
+  recordFinding(resumed.id, finding);
+
+  assert.equal(resumed.id, run.id);
+  assert.equal(earlierDrafts(url, 'later')[0].anchor?.snippet, 'b');
 });
 
 test('dismissed drafts retain their selection across reloads', () => {
@@ -121,7 +142,7 @@ test('a completed review with no findings is distinct from a missing or stale re
 
   completeReview(run.id);
 
-  assert.deepEqual(reviewDrafts(snapshot.url, review.revision), { run: { round: 1, complete: true }, drafts: [] });
+  assert.deepEqual(reviewDrafts(snapshot.url, review.revision), { earlierCount: 0, run: { round: 1, complete: true }, drafts: [] });
   assert.throws(() => startReview(snapshot, 'wrong', 2), /head changed/);
   assert.throws(() => startReview({ ...snapshot, revision: 'different' }, head, 1), /new review round/);
   assert.throws(() => recordFinding('other checkout', { body: 'Wrong' }), /missing/);
@@ -137,6 +158,28 @@ test('manual comments are included by default and scoped to the exact PR and pat
   assert.throws(() => saveDraft(pr, review.revision, draft), /changed/);
   assert.throws(() => saveDraft(url, 'stale', draft), /changed/);
   assert.deepEqual(reviewDrafts(url, 'stale').drafts, []);
+});
+
+test('earlier drafts retain original code after a push without entering the current review', () => {
+  const url = pr + '5';
+  const run = startReview({ ...review, url }, head, 1);
+  const anchor = { path: 'removed.ts', side: 'old' as const, start: 2, end: 2 };
+  recordFinding(run.id, { body: 'Why remove this?', anchor });
+  saveDraft(url, review.revision, { body: 'Manual note', anchor: { ...anchor, snippet: 'b' } });
+  completeReview(run.id);
+  const next = '2'.repeat(64);
+  saveDraft(url, next, { body: 'Current', anchor: null });
+
+  const current = reviewDrafts(url, next);
+  const earlier = earlierDrafts(url, next);
+
+  assert.equal(current.earlierCount, 2);
+  assert.deepEqual(current.drafts.map(d => d.body), ['Current']);
+  assert.deepEqual(earlier.map(d => [d.body, d.status]), [['Manual note', 'included'], ['Why remove this?', 'pending']]);
+  for (const draft of earlier) {
+    assert.deepEqual(draft.anchor, { ...anchor, snippet: 'b' });
+    assert.equal(draft.head, head);
+  }
 });
 
 test('private reviewer questions keep finding context and answers separate from the draft', () => {
@@ -203,3 +246,81 @@ for (const [threadNumber, name, error, expected] of [
     assert.equal(getAnswers(pr, head).find(row => row.request === draft.request)?.suggestion, expected);
   });
 }
+
+test('submits only selected inline drafts once, pinned to the preview', async () => {
+  const url = pr + '101';
+  const target = { ...review, url, state: 'OPEN' as const, viewerDidAuthor: false, pendingReview: false };
+  const run = startReview(target, head, 1);
+  recordFinding(run.id, { body: 'Private finding' });
+  const anchor = { path: 'removed.ts', side: 'old' as const, start: 1, end: 2 };
+  const id = saveDraft(url, review.revision, { body: 'Keep this?', anchor });
+  const input = { body: 'Summary', event: 'COMMENT' as const, drafts: [{ id, version: 1 }] };
+  const fail = async () => { throw new Error('Unexpected write'); };
+  await assert.rejects(publishDrafts(target, 'old', input, fail), /changed/);
+  await assert.rejects(publishDrafts({ ...target, pendingReview: true }, review.revision, input, fail), /pending GitHub/);
+  await assert.rejects(publishDrafts(target, review.revision, { ...input, drafts: [] }, fail), /drafts changed/);
+  await publishDrafts(target, review.revision, input, async (pr, sha, preview, comments) => {
+    assert.equal(pr, url);
+    assert.equal(sha, head);
+    assert.equal(preview.body, 'Summary');
+    assert.deepEqual(comments, [{ anchor, body: 'Keep this?' }]);
+    const { submitting, drafts: [other, selected] } = reviewDrafts(url, review.revision);
+    assert.ok(submitting && selected.locked);
+    assert.throws(() => saveDraft(url, review.revision, { ...selected, body: 'Edit while sending' }), /pending submission/);
+    saveDraft(url, review.revision, { ...other, body: 'Updated private finding' });
+    await assert.rejects(publishDrafts(target, review.revision, input, fail), /awaiting confirmation/);
+  });
+  assert.deepEqual(reviewDrafts(url, review.revision).drafts.map(d => d.body), ['Updated private finding']);
+  assert.deepEqual(earlierDrafts(url, 'new').map(d => d.body), ['Updated private finding']);
+  await assert.rejects(publishDrafts(target, review.revision, input, fail), /drafts changed/);
+});
+
+test('distinguishes a declined write from an uncertain approval, even across restarts', async () => {
+  const target = { ...review, url: pr + '102', state: 'OPEN' as const, viewerDidAuthor: false, pendingReview: false };
+  const input = { body: '', event: 'APPROVE' as const, drafts: [] };
+  const send = async () => {};
+  await assert.rejects(publishDrafts({ ...target, viewerDidAuthor: true }, review.revision, input, send), /unavailable/);
+  await assert.rejects(publishDrafts(target, review.revision, input, async () => { throw new Error('Denied'); }), /Denied/);
+  await assert.rejects(publishDrafts(target, review.revision, input, async () => { throw new UnconfirmedReview(); }), /uncertain/);
+  closeDb();
+  const attempt = reviewDrafts(target.url, review.revision).unconfirmed!;
+  assert.ok(attempt);
+  await assert.rejects(publishDrafts(target, review.revision, input, send), /awaiting confirmation/);
+  resolveSubmission(target.url, review.revision, attempt, 'missing');
+  await publishDrafts(target, review.revision, input, send);
+  assert.throws(() => resolveSubmission(target.url, review.revision, attempt, 'missing'), /submission changed/);
+  await assert.rejects(publishDrafts(target, review.revision, input, send), /already sent/);
+});
+
+test('confirming a review after restart only consumes intact general comments from that attempt', async () => {
+  const target = { ...review, url: pr + '103', state: 'OPEN' as const, viewerDidAuthor: false, pendingReview: false };
+  const { url, revision } = target;
+  const sent = saveDraft(url, revision, { body: 'Check retries.', anchor: null });
+  const edited = saveDraft(url, revision, { body: 'Check the API.\n\nCheck errors.', anchor: null });
+  const input = { body: 'Check the API.\n\nCheck retries.\n\nCheck errors.', event: 'COMMENT' as const,
+    drafts: [sent, edited].map(id => ({ id, version: 1 })) };
+
+  await assert.rejects(publishDrafts(target, revision, input, async () => { throw new UnconfirmedReview(); }), /uncertain/);
+  closeDb();
+  const { unconfirmed, drafts } = reviewDrafts(url, revision);
+  assert.ok(unconfirmed);
+  assert.throws(() => saveDraft(url, revision, { ...drafts[0], status: 'dismissed' }), /pending submission/);
+  const later = saveDraft(url, revision, { body: 'Another question', anchor: null });
+  resolveSubmission(url, revision, unconfirmed, 'posted');
+
+  assert.deepEqual(reviewDrafts(url, revision).drafts.map(d => [d.id, d.status, !!d.locked]),
+    [[edited, 'pending', false], [later, 'included', false]]);
+});
+
+test('a shorter draft stays pending when only the longer comment containing it was posted', async () => {
+  const target = { ...review, url: pr + '104', state: 'OPEN' as const, viewerDidAuthor: false, pendingReview: false };
+  const { url, revision } = target;
+  const body = 'Check the API.\n\nCheck retries.\n\nCheck errors.';
+  const short = saveDraft(url, revision, { body: 'Check retries.', anchor: null });
+  const long = saveDraft(url, revision, { body, anchor: null });
+  const drafts = [short, long].map(id => ({ id, version: 1 }));
+
+  await publishDrafts(target, revision, { body, event: 'COMMENT', drafts }, async () => {});
+
+  assert.deepEqual(reviewDrafts(url, revision).drafts.map(d => [d.id, d.status]), [[short, 'pending']]);
+});
