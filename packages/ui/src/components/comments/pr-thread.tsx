@@ -4,7 +4,7 @@ import { canReply, conversationVersion, reviewerAgentEnabled, threadContext } fr
 import { useCommentDraftState } from './comment-drafts';
 import { PrCommentMenu } from './pr-comment-menu';
 import { CommentEditor } from './comment-form';
-import { PrActions, ReviewContext, postGitHubAction } from './pr-actions';
+import { PrActions, ReviewContext, postGitHubAction, type QuoteDraft } from './pr-actions';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import Markdown from 'react-markdown';
@@ -89,9 +89,9 @@ export function PrThread({ thread, hunkTheme, notes }: { thread: PublishedThread
   const [asking, setAsking] = useAsking('thread:' + thread.url + ':asking');
   const canAsk = !review.viewerDidAuthor && reviewerAgentEnabled();
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
-  const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
-  const onQuote = canReply(thread)
-    ? (text: string) => setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')
+  const [quote, setQuote] = useCommentDraftState<QuoteDraft | null>('quote:' + thread.url, null);
+  const onQuote = !quote && canReply(thread)
+    ? (text: string) => setQuote({ text: text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n' })
     : undefined;
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);

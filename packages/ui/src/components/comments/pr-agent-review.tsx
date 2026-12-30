@@ -13,6 +13,9 @@ export interface Answer {
   pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
+  suggestionRequest?: string;
+  regenerating?: boolean;
+  replied?: number | null;
   instructions?: string;
   created?: number;
   selection?: Lines;
