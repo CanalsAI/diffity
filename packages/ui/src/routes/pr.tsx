@@ -465,6 +465,15 @@ function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
     viewProps.onRestoreOpenFile(path);
     viewport.current?.scrollToThread(id, path);
   }
+  function viewSuggestion(draft: ReviewDraft) {
+    if (draft.anchor && !generalDrafts.includes(draft)) return jumpToThread(draft.anchor.path, draft.id);
+    setPanel('open');
+    requestAnimationFrame(() => {
+      const card = conversationPanel.current?.querySelector(`[data-thread-id="${CSS.escape(draft.id)}"]`);
+      card?.scrollIntoView({ block: 'center' });
+      card?.classList.add('flash-thread');
+    });
+  }
   const { reviewedFiles } = sidebarProps;
   useEffect(() => {
     try { localStorage.setItem(viewedKey, JSON.stringify({ revision, paths: [...reviewedFiles] })); } catch {}
@@ -521,7 +530,7 @@ function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
               {data?.run && ' · '}
               Private review
             </span>}
-            {reviewing && data && <FinishReview review={review} data={data} hasEdits={() => !!drafts && hasDraft(drafts)} />}
+            {reviewing && data && <FinishReview review={review} data={data} onViewSuggestion={viewSuggestion} hasEdits={() => !!drafts && hasDraft(drafts)} />}
           </div>
           {conflict}
         </div>

@@ -104,6 +104,28 @@ export function useAsking(key: string) {
   return [drafts.has(key) && asking, setAsking] as const;
 }
 
+type DraftEdit = { body: string; version?: number };
+
+export function useSaveDraft(key: string, onSaved?: (submitted: DraftEdit) => void) {
+  const url = useContext(DraftsUrl)!;
+  const client = useQueryClient();
+  const mutationKey = ['save-draft', url, key];
+  return useMutation({
+    mutationKey, scope: { id: url }, retry: false,
+    mutationFn: ({ payload }: { payload: string; submitted?: DraftEdit | null }) =>
+      apiFetch<ReviewDrafts>(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'drafts' },
+        body: payload,
+      }),
+    onSuccess: async (data, { submitted }) => {
+      await client.cancelQueries({ queryKey: [url] });
+      client.setQueryData([url], data);
+      if (submitted) onSaved?.(submitted);
+    },
+    onError: () => client.invalidateQueries({ queryKey: [url] }),
+  });
+}
+
 export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }: {
   answer?: { id: string; body: string };
   notes?: LineReceipt[];
@@ -118,27 +140,16 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
   const key = draft ? 'finding:' + draft.id : answer ? 'answer:' + answer.id : lines ? 'line:' + lines.path : 'general';
   const drafts = useContext(CommentDraftContext)!;
   const draftKey = key + ':draft';
-  const [localEdit, setEdit] = useCommentDraftState<{ body: string; version?: number } | null>(draftKey, null);
+  const [localEdit, setEdit] = useCommentDraftState<DraftEdit | null>(draftKey, null);
   // A save can finish on a previous instance after this editor remounts.
   const edit = drafts.has(draftKey) ? localEdit : null;
   const [asking, setAsking] = useAsking(key + ':asking');
-  const mutationKey = ['save-draft', url, key];
-  const save = useMutation({
-    mutationKey, scope: { id: url }, retry: false,
-    mutationFn: ({ payload }: { payload: string; submitted: typeof edit }) =>
-      apiFetch<ReviewDrafts>(url, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'drafts' },
-        body: payload,
-      }),
-    onSuccess: async (data, { submitted }) => {
-      await client.cancelQueries({ queryKey: [url] });
-      client.setQueryData([url], data);
-      if (!submitted || drafts.get(draftKey) !== submitted) return;
-      setEdit(null);
-      onCancel?.();
-    },
-    onError: () => client.invalidateQueries({ queryKey: [url] }),
+  const save = useSaveDraft(key, submitted => {
+    if (drafts.get(draftKey) !== submitted) return;
+    setEdit(null);
+    onCancel?.();
   });
+  const mutationKey = ['save-draft', url, key];
   const saving = useIsMutating({ mutationKey }) > 0;
   const busy = saving || !!stale;
   function submit(status: ReviewDraft['status'], body = draft!.body) {
@@ -179,7 +190,8 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
   </div>;
   const { status, source, anchor } = draft;
   const included = status === 'included';
-  return <div data-unresolved-thread={status !== 'dismissed' ? '' : undefined} className="rounded-lg border border-border text-left font-sans">
+  return <div data-thread-id={draft.id} data-unresolved-thread={status !== 'dismissed' ? '' : undefined}
+    className="rounded-lg border border-border text-left font-sans [&.flash-thread]:animate-[flash-thread_1.5s_ease-out]">
     <CommentCard author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
       header={<span className="text-xs text-text-secondary">
         {included ? 'Included in review' : status === 'dismissed' ? 'Dismissed' : 'Private draft'}
