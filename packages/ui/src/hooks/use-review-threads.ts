@@ -33,8 +33,8 @@ export function useReviewThreads(sessionId: string | null | undefined, enabled =
     ...reviewThreadsOptions(sessionId), enabled,
     refetchInterval: ({ state }) => {
       if (!enabled || !sessionId) return false;
-      const waiting = state.data?.some(t => t.status === 'open' && t.comments.at(-1)?.author.type === 'user');
-      if (!waiting || state.status === 'error') return pollInterval;
+      const hasOpenThreads = state.data?.some(t => t.status === 'open');
+      if (!hasOpenThreads || state.status === 'error') return pollInterval;
       let started = 0;
       try { started = Number(sessionStorage.getItem(key)); } catch {}
       const elapsed = Date.now() - started;
