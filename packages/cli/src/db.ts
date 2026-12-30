@@ -85,6 +85,16 @@ function migrateDb(db: Database.Database): void {
       UNIQUE (pr, round)
     );
 
+    CREATE TABLE IF NOT EXISTS pr_submissions (
+      pr TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      attempt TEXT,
+      drafts TEXT,
+      started INTEGER,
+      PRIMARY KEY (pr, revision)
+    );
+
     CREATE TABLE IF NOT EXISTS pr_review_drafts (
       id TEXT PRIMARY KEY,
       pr TEXT NOT NULL,
@@ -128,6 +138,12 @@ function migrateDb(db: Database.Database): void {
   }
   if (!db.prepare("SELECT 1 FROM pragma_table_info('pr_review_drafts') WHERE name = 'restore_status'").get()) {
     db.exec('ALTER TABLE pr_review_drafts ADD COLUMN restore_status TEXT');
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('pr_submissions') WHERE name = 'attempt'").get()) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE pr_submissions ADD COLUMN attempt TEXT; ALTER TABLE pr_submissions ADD COLUMN drafts TEXT');
+      db.exec("UPDATE pr_submissions SET attempt = digest, drafts = '[]' WHERE started IS NOT NULL");
+    }).immediate();
   }
   db.exec("DELETE FROM pr_requests WHERE summary IS NULL AND created < unixepoch('now', '-1 day')");
 }
