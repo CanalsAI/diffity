@@ -121,7 +121,8 @@ export function PrivateConversation(props:
   const conversation = turns.flatMap(({ note, answer }) =>
     answer?.summary ? [{ question: note?.body ?? defaultRequest, answer: answer.summary }] : []);
   const reviewer = 'lines' in props && props.lines.reviewer;
-  const ready = !earlier && (reviewer ? reviewerAgentEnabled() : reviewDraftsEnabled()) && conversation.length === turns.length;
+  const authorActions = useContext(ReviewContext)!.viewerDidAuthor && reviewDraftsEnabled();
+  const ready = !earlier && (reviewer ? reviewerAgentEnabled() : authorActions) && conversation.length === turns.length;
   const editing = ready && replyTo === latest.answer?.request;
   const open = ready && !editing ? () => setReplyTo(latest.answer!.request) : undefined;
   return <div className="space-y-2">
@@ -130,7 +131,7 @@ export function PrivateConversation(props:
           onReply={turn === latest ? open : undefined} />
       : turn.answer?.summary && <PrivateAnswer key={turn.answer.request} summary={turn.answer.summary}
           earlier={earlier} onReply={turn === latest ? open : undefined} />)}
-    {'thread' in props && !earlier && reviewDraftsEnabled() && latest.answer && !latest.answer.confirmed &&
+    {'thread' in props && !earlier && authorActions && latest.answer && !latest.answer.confirmed &&
       <RetryFollowUp request={latest.answer.request} />}
     {editing && <PrActions followUpTo={id} textareaRef={editor} {...('thread' in props
       ? { threadReply: { replyTo: latest.answer!.request, thread: { ...props.thread, version: conversationVersion(props.thread) } } }
@@ -139,7 +140,8 @@ export function PrivateConversation(props:
   </div>;
 }
 
-export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef, quote, setQuote, onSent, onCancel }: {
+export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef, quote, setQuote, onSent, onCancel, onAsk }: {
+  onAsk?: () => void;
   followUpTo?: string;
   threadReply?: ThreadFollowUp;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -147,14 +149,14 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
-  const agent = lines?.reviewer ? reviewerAgentEnabled() : !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
+  const agent = lines?.reviewer ? reviewerAgentEnabled() : review.viewerDidAuthor && !!reviewHost() && new URLSearchParams(location.search).get('workspaceAgent') === '1';
   const key = JSON.stringify(['review-action', review.url, review.revision, followUpTo ?? thread?.url ?? lines ?? 'general']);
   const version = thread && conversationVersion(thread);
   const receiptKey = JSON.stringify([key, version]);
   const initialMode = followUpTo ? 'agent' : lines ? (agent ? 'agent' : 'github') : null;
   const [mode, setMode] = useCommentDraftState<Mode>(key + ':mode', initialMode);
   const target = followUpTo ? 'follow-up:' + followUpTo
-    : lines?.reviewer ? 'ask:' + (lines.reviewer.finding?.id ?? lines.path)
+    : lines?.reviewer ? 'ask:' + (lines.reviewer.finding?.id ?? lines.reviewer.threadUrl ?? lines.path)
     : thread ? 'thread:' + thread.url : lines ? 'line:' + lines.path : 'general';
   const [draft, setDraft] = useCommentDraftState(target + ':draft', '');
   const [receipt, setReceipt] = useState<{ key: string; note: Receipt; replaces?: string } | null>(() => {
@@ -173,7 +175,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
   const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
   const [dismissed, setDismissed] = useState('');
-  const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
+  const suggestion = review.viewerDidAuthor && answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
     canReply(thread) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(thread && 'suggestion:' + thread.url, null);
   const outdatedEdit = edit && answers && (!suggestion || edit.storage !== storage);
@@ -219,7 +221,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         try {
           delivery = lines?.reviewer || reviewDraftsEnabled()
             ? await addressReview(review, threadReply ?? (thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }), draft.trim())
-                .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review, !!lines?.reviewer)] }))
+                .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
             : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
         } catch (error) {
           if (!(error instanceof UnconfirmedDelivery) || !error.request) throw error;
@@ -378,6 +380,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
           disabled={!!stale || sendingAll} onClick={() => submit('agent')}
           instructionsDisabled={sendingAll} onInstructions={() => setMode('agent')}
         />}
+        {onAsk && <button className={secondary} disabled={!!stale} onClick={onAsk}>Ask agent privately</button>}
         {canReply(thread) && <button className={secondary} onClick={() => setMode('github')}>{reply}</button>}
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
         {thread?.id && thread.viewerCanUnresolve && thread.isResolved && <button className={secondary} onClick={() => submit('unresolve')}>Unresolve on GitHub</button>}

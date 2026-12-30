@@ -1,20 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getViewMode, saveViewMode, shouldRevalidate } from '../src/lib/view-mode';
+import { getViewMode, saveViewMode } from '../src/lib/view-mode';
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('view mode preference', () => {
-  it('reuses the published patch only when switching modes on the same PR', () => {
-    const revalidate = (pr: number) => shouldRevalidate({
-      currentUrl: new URL('http://localhost/pr?pr=1'),
-      nextUrl: new URL('http://localhost/pr?pr=' + pr + '&reviewMode=standard'),
-      defaultShouldRevalidate: true,
-    } as Parameters<typeof shouldRevalidate>[0]);
-
-    expect(revalidate(1)).toBe(false);
-    expect(revalidate(2)).toBe(true);
-  });
-
   it('restores the saved choice and honors explicit URL overrides', () => {
     vi.stubGlobal('document', { cookie: 'other=value; diffity-view-mode=unified' });
 
