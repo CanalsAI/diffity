@@ -175,7 +175,7 @@ Examples:
     .action((request, item, opts) => answerRequest(request, item, opts.summary, opts.suggestion));
 
   agent.command('prepare-resolve')
-    .description('Preview local threads awaiting a reply from the workspace agent')
+    .description('Preview selected open threads or local threads awaiting a reply')
     .option('--session <id>', 'Use the review where the request was sent')
     .option('--threads <targets>', 'Comma-separated thread ID@version pairs from the local review')
     .action(opts => {
@@ -184,7 +184,7 @@ Examples:
       }
       const selected = opts.threads === undefined ? null : new Set<string>(opts.threads.split(','));
       const threads = getThreadsForSession(opts.session ?? requireSession().id, 'open')
-        .filter(t => t.comments.at(-1)?.author.type === 'user')
+        .filter(t => selected !== null || t.comments.at(-1)?.author.type === 'user')
         .map(thread => ({
           id: thread.id, version: threadVersion(thread), file: thread.filePath, side: thread.side,
           start: thread.startLine, end: thread.endLine, snippet: thread.anchorContent,
