@@ -46,6 +46,7 @@ function PrivateAnswer({ summary, earlier, onReply }: { summary: string; earlier
 }
 
 const waitingForReply = <AgentProgress />;
+const unconfirmedReply = 'GitHub may have received your comment. Check the PR before posting again.';
 
 export function savedReceipt(answer: Answer): Receipt | undefined {
   if (!answer.instructions || !answer.created) return;
@@ -258,9 +259,9 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         } catch (error) {
           const status = error instanceof Error ? error.cause : undefined;
           if (!draft || (typeof status === 'number' && status < 500)) throw error;
-          // GitHub may have accepted the reply even if the connection dropped.
+          // A quote has its own editor over the existing draft. Leave both intact.
+          if (quote != null) throw new Error(unconfirmedReply);
           setEdit(null);
-          if (quote != null) setQuote?.(null);
           setDraft(text);
           setMode('unconfirmed');
           void client.invalidateQueries({ queryKey: [answersUrl(review)] });
@@ -297,7 +298,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
       {(mutation.variables ?? current) === 'agent' ? 'Sending to workspace agent…' : 'Sending…'}
     </ProgressLabel></p>}
     {mode === 'unconfirmed' && quote == null && <p role="alert" className="text-xs text-deleted">
-      GitHub may have received your comment. Check the PR before posting again.
+      {unconfirmedReply}
     </p>}
     {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
     {publicStatus && <p role="status" className="text-xs">{publicStatus}</p>}
