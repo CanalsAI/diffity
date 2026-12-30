@@ -13,6 +13,7 @@ export interface Answer {
   pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
+  suggestionRequest?: string;
   instructions?: string;
   created?: number;
   selection?: Lines;

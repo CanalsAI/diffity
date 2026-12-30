@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
 import { startReview, recordFinding, completeReview, reviewDrafts, saveDraft } from '../src/review-drafts.js';
 import { closeDb, getDb } from '../src/db.js';
-import { answerRequest, createRequest, getAnswers, publishSuggestion } from '../src/pr-requests.js';
+import { answerRequest, createRequest, dismissSuggestion, getAnswers, publishSuggestion, readRequest } from '../src/pr-requests.js';
 
 const cwd = process.cwd();
 const previousHome = process.env.DIFFITY_HOME;
@@ -125,13 +125,16 @@ test('reports request age using the database clock for polling backoff', () => {
   assert.equal(pending(current), null);
 });
 
+function conversation(threadNumber: number) {
+  const url = pr + '#discussion_r' + threadNumber;
+  return { url, version: '1', comments: [{ body: 'Review this', author: 'alex', at: '2026-01-01' }] };
+}
+
 function suggestion(threadNumber: number) {
-  const thread = pr + '#discussion_r' + threadNumber;
-  const { id } = createRequest(pr, head, { instructions: '', threads: [{
-    url: thread, version: '1', comments: [{ body: 'Review this', author: 'alex', at: '2026-01-01' }],
-  }] });
+  const thread = conversation(threadNumber);
+  const { id } = createRequest(pr, head, { instructions: '', threads: [thread] });
   answerRequest(id, '1', 'Reviewed', 'My reply');
-  return { request: id, thread };
+  return { request: id, thread: thread.url };
 }
 
 test('a second submission cannot post while the first is pending', async () => {
@@ -158,3 +161,57 @@ for (const [threadNumber, name, error, expected] of [
     assert.equal(getAnswers(pr, head).find(row => row.request === draft.request)?.suggestion, expected);
   });
 }
+
+test('only explicit regeneration replaces a suggestion, using the latest private discussion', async () => {
+  const thread = conversation(4);
+  const original = suggestion(4);
+  const current = () => getAnswers(pr, head).find(row => row.thread === thread.url)!;
+  const ask = (replyTo: string, regenerate = false) => createRequest(pr, head, {
+    instructions: regenerate ? 'Draft a fresh reply' : 'Fix it', followUp: { thread, replyTo, regenerate },
+  }).id;
+
+  const fix = ask(original.request);
+  assert.equal(readRequest(fix, '42').threads[0].canSuggest, false);
+  answerRequest(fix, '1', 'Fixed', 'Unexpected draft');
+  assert.equal(current().suggestion, 'My reply');
+  dismissSuggestion(pr, original.request, thread.url);
+
+  const fresh = ask(fix, true);
+  const [item] = readRequest(fresh, '42').threads;
+  assert.equal(item.canSuggest, true);
+  assert.deepEqual(item.thread.privateConversation.at(-1), { question: 'Fix it', answer: 'Fixed' });
+  assert.throws(() => ask(fix, true), /changed/);
+  answerRequest(fresh, '1', 'Drafted', 'Fixed in the latest commit.');
+  assert.equal(current().suggestion, 'Fixed in the latest commit.');
+  assert.equal(current().suggestionRequest, fresh);
+  assert.deepEqual(current().followUps, [fix, fresh]);
+
+  const next = ask(fresh, true);
+  answerRequest(next, '1', 'Updated', 'Revised reply');
+  const publish = (request: string) => publishSuggestion(pr, head, { request, thread: thread.url }, async () => { throw new Error('Rejected'); });
+  await assert.rejects(publish(fresh), /no longer available/);
+  await assert.rejects(publish(next), /Rejected/);
+  assert.equal(current().suggestion, 'Revised reply');
+  assert.equal(getAnswers(pr, head).find(row => row.thread === fresh)?.suggestion, null);
+  const skipped = ask(next, true);
+  answerRequest(skipped, '1', 'No new suggestion');
+  assert.equal(current().suggestion, 'Revised reply');
+  await publishSuggestion(pr, head, { request: next, thread: thread.url }, async () => {});
+  await assert.rejects(publish(next), /no longer available/);
+  assert.equal(current().suggestion, null);
+});
+
+test('a draft regenerated here can be posted even if the conversation started on another branch', async () => {
+  const thread = conversation(5);
+  const original = suggestion(5);
+  getDb().prepare("UPDATE pr_requests SET branch = 'previous' WHERE request = ?").run(original.request);
+  const { revision } = review;
+  const { id } = createRequest(pr, head, {
+    instructions: 'Draft a reply', followUp: { thread, replyTo: original.request, regenerate: true },
+  }, revision);
+  answerRequest(id, '1', 'Drafted', 'Updated reply');
+
+  await assert.rejects(publishSuggestion(pr, head, { ...original, revision }, async () => assert.fail()), /no longer available/);
+  await publishSuggestion(pr, head, { request: id, thread: thread.url, revision }, async () => {});
+  assert.equal(getAnswers(pr, head, false, revision).find(row => row.thread === thread.url)?.suggestion, null);
+});

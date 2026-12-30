@@ -4,7 +4,7 @@ import { reviewHost } from '../hooks/use-review-host';
 import type { selectedLines } from './pr-review';
 
 export type Lines = ReturnType<typeof selectedLines> & { revision?: string; replyTo?: string; conversation?: { question: string; answer: string }[] };
-export type ThreadFollowUp = { replyTo: string; thread: PublishedThread };
+export type ThreadFollowUp = { replyTo: string; thread: PublishedThread; regenerate?: boolean };
 export const defaultRequest = 'Address this review thread. Check it against the current code and tell me what you changed, or explain if no change is needed.';
 
 export function canReply(thread?: PublishedThread) {

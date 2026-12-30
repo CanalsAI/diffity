@@ -16,14 +16,14 @@ import { useCommentDraftState } from './comment-drafts';
 export const ReviewContext = createContext<PublishedReview | null>(null);
 const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50';
 type Mode = 'agent' | 'github' | 'unconfirmed' | null;
-type Action = 'agent' | 'github' | 'resolve' | 'unresolve' | 'dismiss';
+type Action = 'agent' | 'github' | 'resolve' | 'unresolve' | 'dismiss' | 'regenerate';
 
 export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
 
 export function postGitHubAction(review: PublishedReview, action: PublishedAction, draft?: Pick<Answer, 'request' | 'thread'>) {
   return apiFetch('/api/github/published-review?' + new URLSearchParams({ pr: review.url }), {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'github' },
-    body: JSON.stringify({ head: review.head, base: review.base, action, draft }),
+    body: JSON.stringify({ head: review.head, base: review.base, action, draft: draft && { ...draft, revision: review.revision } }),
   });
 }
 
@@ -168,12 +168,15 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   const answer = previous?.version === version ? previous : undefined;
   const earlier = !!previous && !answer;
   const canSend = reviewDraftsEnabled() ? answers && !answer?.confirmed : !sent;
-  const storage = answer && JSON.stringify(['pr-suggestion', answer.request, answer.thread]);
+  const lastTurn = answer?.followUps?.at(-1);
+  const latest = lastTurn ? answers?.get(lastTurn) : answer;
+  const draftId = answer?.suggestionRequest ?? answer?.request;
+  const storage = answer && JSON.stringify(['pr-suggestion', draftId, answer.thread]);
   const [dismissed, setDismissed] = useState('');
-  const suggestion = answer?.suggestion && dismissed !== answer.request && !thread?.isResolved &&
+  const suggestion = answer?.suggestion && dismissed !== draftId && !thread?.isResolved &&
     canReply(thread) ? answer.suggestion : null;
   const [edit, setEdit] = useCommentDraftState<{ storage: string; text: string } | null>(thread && 'suggestion:' + thread.url, null);
-  const outdatedEdit = edit && answers && (!suggestion || edit.storage !== storage);
+  const outdatedEdit = edit && !!edit.text.trim() && answers && (!suggestion || edit.storage !== storage);
   const suggested = !outdatedEdit && !!suggestion && !mode && quote == null;
   const current = quote != null || suggested || mode === 'unconfirmed' ? 'github' : mode;
   const stale = useContext(ReviewStale);
@@ -184,15 +187,19 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     try { replyDraft = sessionStorage.getItem(storage) ?? suggestion; } catch {}
   }
   const text = suggested ? replyDraft! : quote ?? draft;
+  const regeneration = thread && canAddress(thread) && canReply(thread) && reviewDraftsEnabled() &&
+    latest?.summary && !outdatedEdit && (!current || (suggested && (!text.trim() || text === suggestion)))
+    ? { replyTo: latest.request, thread: { ...thread, version }, regenerate: true }
+    : null;
   async function dismiss(posted = false) {
-    if (!answer || !storage) return;
-    if (!posted) await privateAction(review, { dismiss: answer.request, thread: answer.thread });
+    if (!answer || !storage || !draftId) return;
+    if (!posted) await privateAction(review, { dismiss: draftId, thread: answer.thread });
     try {
       sessionStorage.removeItem(storage);
     } catch {}
     client.setQueryData<Answer[]>([answersUrl(review)], rows => rows?.map(row =>
-      row.request === answer.request && row.thread === answer.thread ? { ...row, suggestion: null } : row));
-    setDismissed(answer.request);
+      (row.suggestionRequest ?? row.request) === draftId && row.thread === answer.thread ? { ...row, suggestion: null } : row));
+    setDismissed(draftId);
     setEdit(null);
     void client.invalidateQueries({ queryKey: [answersUrl(review)] });
   }
@@ -209,19 +216,25 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     mutationFn: async (kind: Action) => {
       setPublicStatus('');
       if (kind === 'dismiss') return dismiss();
-      if (kind === 'agent') {
+      if (kind === 'agent' || kind === 'regenerate') {
         if (thread && client.isMutating({ mutationKey: bulkKey })) return;
-        const text = draft.trim() || defaultRequest;
+        if (kind === 'regenerate' && !regeneration) return;
+        const followUp = kind === 'regenerate' ? regeneration : threadReply;
+        const text = kind === 'regenerate'
+          ? 'Suggest a fresh GitHub reply based on our discussion and the current code. No edits or posting.'
+          : draft.trim() || defaultRequest;
         let delivery: { status: Receipt['status']; id: string };
         try {
           delivery = reviewDraftsEnabled()
-            ? await addressReview(review, threadReply ?? (thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }), draft.trim())
+            ? await addressReview(review, followUp ?? (thread ? [thread] : { ...lines!, revision: review.revision, replyTo: followUpTo }), text)
                 .finally(() => client.invalidateQueries({ queryKey: [answersUrl(review)] }))
             : { id: crypto.randomUUID(), status: await sendAgent(review, agentMessage(review, (thread ?? lines)!, text)) };
         } catch (error) {
           if (!(error instanceof UnconfirmedDelivery) || !error.request) throw error;
           delivery = { id: error.request, status: 'unconfirmed' };
         }
+        // PrivateConversation renders this follow-up. Keep the original receipt and composer intact.
+        if (kind === 'regenerate') return;
         const note = { ...delivery, author: DEFAULT_AUTHOR, body: text, createdAt: new Date().toISOString() };
         const receipt = { key: receiptKey, note, replaces: cached?.request };
         if (thread) { try { sessionStorage.setItem(receiptKey, JSON.stringify(receipt)); } catch {} }
@@ -234,7 +247,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         else if (thread?.id) action = { kind: 'reply', thread: thread.id, body };
         else if (lines) action = { kind: 'line', body, path: lines.path, side: lines.side === 'old' ? 'LEFT' : 'RIGHT', start: lines.start, end: lines.end };
         else action = { kind: 'comment', body };
-        const draft = kind === 'github' && suggested && answer ? { request: answer.request, thread: answer.thread } : undefined;
+        const draft = kind === 'github' && suggested && answer && draftId ? { request: draftId, thread: answer.thread } : undefined;
         try {
           await postGitHubAction(review, action, draft);
         } catch (error) {
@@ -260,7 +273,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     },
   });
   function submit(kind: Action) {
-    if (stale && (kind === 'agent' || (kind === 'github' && suggested))) return;
+    if (stale && (kind === 'agent' || kind === 'regenerate' || (kind === 'github' && suggested))) return;
     if (!client.isMutating({ mutationKey })) mutation.mutate(kind);
   }
   const reply = thread ? 'Reply on GitHub' : 'Post to GitHub';
@@ -350,7 +363,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
       <textarea autoFocus={!suggested} aria-label={suggested ? 'Suggested GitHub reply' : current === 'agent' ? 'Instructions for workspace agent' : reply} rows={3} maxLength={65536}
         value={text} onChange={e => {
           if (suggested && storage) {
-            setEdit({ storage, text: e.target.value });
+            setEdit(e.target.value === suggestion ? null : { storage, text: e.target.value });
             try { sessionStorage.setItem(storage, e.target.value); } catch {}
           }
           else if (quote != null) setQuote?.(e.target.value);
@@ -378,6 +391,8 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
         {thread?.id && thread.viewerCanResolve && !thread.isResolved && <button className={secondary} onClick={() => submit('resolve')}>Resolve on GitHub</button>}
         {thread?.id && thread.viewerCanUnresolve && thread.isResolved && <button className={secondary} onClick={() => submit('unresolve')}>Unresolve on GitHub</button>}
       </>}
+      {regeneration && <button className={secondary} disabled={!!stale || sendingAll}
+        onClick={() => submit('regenerate')}>Regenerate reply</button>}
     </div>
     {status}
   </fieldset>;

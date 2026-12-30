@@ -6,7 +6,7 @@ import { getDb } from './db.js';
 interface RequestBody {
   instructions: string;
   threads?: PublishedThread[];
-  followUp?: { replyTo: string; thread: PublishedThread };
+  followUp?: { replyTo: string; thread: PublishedThread; regenerate?: boolean };
   selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string; replyTo?: string; revision?: string };
 }
 
@@ -34,8 +34,11 @@ export function createRequest(pr: string, head: string, { instructions, threads,
         if (!turn?.summary) throw new Error('Wait for the agent to answer before replying.');
         return { question: turn.instructions, answer: turn.summary };
       });
-      // Keep the original GitHub suggestion attached to the root, even after a private reply.
-      const context = { ...thread, replyTo: root.request, privateConversation };
+      const regenerate = followUp.regenerate === true;
+      if (regenerate && (thread.isResolved || (thread.id && !thread.viewerCanReply))) {
+        throw new Error('This conversation is no longer open for replies.');
+      }
+      const context = { ...thread, replyTo: root.request, privateConversation, regenerate };
       insert.run(id, 1, pr, head, branch, instructions, id, JSON.stringify(context));
       return { id };
     })();
@@ -80,22 +83,27 @@ export function readRequest(id: string, number: string) {
     throw new Error('Request unavailable for this PR and checkout.');
   }
   const { pr, head, branch, instructions } = first;
-  return { pr, head, branch, instructions, threads: rows.map(({ item, context, summary, thread }) =>
-    ({ item, thread: JSON.parse(context), previousAnswer: summary, canSuggest: thread !== id && !summary })) };
+  return { pr, head, branch, instructions, threads: rows.map(({ item, context, summary, thread }) => {
+    const data = JSON.parse(context);
+    return { item, thread: data, previousAnswer: summary, canSuggest: !summary && (thread !== id || data.regenerate === true) };
+  }) };
 }
 
 export function answerRequest(id: string, item: string, summary: string, suggestion?: string) {
   if (!/^[1-9]\d*$/.test(item) || !summary.trim() || (suggestion?.length ?? 0) > 65536) {
     throw new Error('Expected an item, private summary and optional suggestion of at most 65,536 characters.');
   }
-  const result = getDb().prepare(`UPDATE pr_requests SET summary = ?, suggestion = CASE WHEN thread != request THEN ? END,
+  const draft = suggestion?.trim() || null;
+  const result = getDb().prepare(`UPDATE pr_requests SET summary = ?, suggestion = CASE
+      WHEN thread != request OR json_extract(context, '$.regenerate') = 1 THEN ? END,
     context = CASE WHEN thread = request AND json_extract(context, '$.replyTo') IS NOT NULL
-      THEN json_object('url', json_extract(context, '$.url'), 'replyTo', json_extract(context, '$.replyTo'))
+      THEN json_object('url', json_extract(context, '$.url'), 'replyTo', json_extract(context, '$.replyTo'),
+        'regenerated', json_extract(context, '$.regenerate') = 1 AND ? IS NOT NULL)
       WHEN thread = request THEN json_remove(context, '$.selection.conversation')
       ELSE json_object('url', thread, 'version', json_extract(context, '$.version'),
         'observedAt', json_extract(context, '$.observedAt')) END
     WHERE request = ? AND item = ? AND branch = ? AND summary IS NULL`)
-    .run(summary.trim(), suggestion?.trim() || null, id, item, getCurrentBranch());
+    .run(summary.trim(), draft, draft, id, item, getCurrentBranch());
   if (!result.changes) throw new Error('Unknown or already answered request item in this checkout.');
 }
 
@@ -112,6 +120,7 @@ interface Answer {
   pendingSeconds: number | null;
   summary: string | null;
   suggestion: string | null;
+  suggestionRequest?: string;
   instructions: string;
   created: number;
   selection?: RequestBody['selection'];
@@ -127,6 +136,7 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     (SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1) AS instructions,
     json_extract(context, '$.version') AS version,
     json_extract(context, '$.replyTo') AS parent, json_extract(context, '$.url') AS url,
+    json_extract(context, '$.regenerated') AS regenerated,
     json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
     CASE WHEN summary IS NULL THEN unixepoch() - created END AS pendingSeconds,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
@@ -139,12 +149,13 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
       AND (thread != request OR json_extract(context, '$.replyTo') IS NOT NULL OR (head = @head AND (@revision IS NULL OR
         coalesce(json_extract(context, '$.selection.revision'), @revision) = @revision)))
     ORDER BY rowid DESC`)
-    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; parent: string | null; url: string | null })[];
+    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; regenerated: number | null; parent: string | null; url: string | null })[];
   const versions = new Map<string, Map<string | null, Answer>>();
   // Bulk requests share an ID across threads. Group each private exchange by both ID and URL.
   const roots = new Map<string, Answer>();
-  for (const { anchor, parent, url, ...row } of rows) {
+  for (const { anchor, parent, url, regenerated, ...row } of rows) {
     if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
+    if (parent) row.suggestion = null; // Only expose the current draft on its GitHub thread.
     if (row.thread !== row.request) roots.set(row.request + row.thread, row);
     // Rows are newest first. Keep one attempt per version, preferring an answer over a pending retry.
     const attempts = versions.get(row.thread) ?? new Map<string | null, Answer>();
@@ -152,10 +163,16 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     if (!current || (!current.summary && row.summary)) attempts.set(row.version, row);
     versions.set(row.thread, attempts);
   }
-  for (const { request, parent, url } of rows.reverse()) {
+  for (const { request, parent, url, regenerated, suggestion } of rows.reverse()) {
     if (!parent || !url) continue;
     const root = roots.get(parent + url);
-    if (root) (root.followUps ??= []).push(request);
+    if (!root) continue;
+    (root.followUps ??= []).push(request);
+    // A dismissed or posted replacement must still supersede older drafts.
+    if (regenerated) {
+      root.suggestionRequest = request;
+      root.suggestion = suggestion;
+    }
   }
   return [...versions.values()].map(attempts => {
     const [latest, ...earlier] = attempts.values();
@@ -183,28 +200,28 @@ export function cancelRequest(pr: string, request: string) {
 }
 
 export function dismissSuggestion(pr: string, request: string, thread: string) {
-  return getDb().prepare('UPDATE pr_requests SET suggestion = NULL WHERE pr = ? AND branch = ? AND request = ? AND thread = ? AND suggestion IS NOT NULL')
+  return getDb().prepare(`UPDATE pr_requests SET suggestion = NULL WHERE pr = ? AND branch = ? AND request = ?
+    AND COALESCE(json_extract(context, '$.url'), thread) = ? AND suggestion IS NOT NULL`)
     .run(pr, getCurrentBranch(), request, thread).changes;
 }
 
 // Claim the draft before calling GitHub so two tabs cannot post it concurrently.
-export async function publishSuggestion(pr: string, head: string, draft: { request: string; thread: string }, post: () => Promise<void>) {
+export async function publishSuggestion(pr: string, head: string, draft: { request: string; thread: string; revision?: string }, post: () => Promise<void>) {
   const db = getDb();
   const { request, thread } = draft;
   const branch = getCurrentBranch();
   const original = db.transaction(() => {
-    const row = getAnswers(pr, head).find(answer => answer.thread === thread);
-    if (row?.request !== request || !row?.suggestion) {
+    const row = getAnswers(pr, head, false, draft.revision).find(answer => answer.thread === thread);
+    if (!row?.suggestion || (row.suggestionRequest ?? row.request) !== request || !dismissSuggestion(pr, request, thread)) {
       throw new Error('This draft is no longer available. Refresh the PR.');
     }
-    dismissSuggestion(pr, request, thread);
     return row.suggestion;
   }).immediate();
   try {
     await post();
   } catch (error) {
     if (error instanceof UnconfirmedComment) throw error;
-    db.prepare('UPDATE pr_requests SET suggestion = ? WHERE pr = ? AND branch = ? AND request = ? AND thread = ?')
+    db.prepare(`UPDATE pr_requests SET suggestion = ? WHERE pr = ? AND branch = ? AND request = ? AND COALESCE(json_extract(context, '$.url'), thread) = ?`)
       .run(original, pr, branch, request, thread);
     throw error;
   }
