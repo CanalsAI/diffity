@@ -28,13 +28,12 @@ type StaleReason = 'refreshing' | 'revision' | 'failed' | null;
 export const ReviewStale = createContext<StaleReason>(null);
 export const AgentAnswers = createContext<Map<string, Answer> | undefined>(undefined);
 
-export function AgentReview({ review, hidden, stale, onAnswered, children, reviewing }: {
-  reviewing: boolean;
+export function AgentReview({ review, hidden, stale, onAnswered, children }: {
   review: PublishedReview; hidden: boolean; stale: StaleReason; onAnswered: () => void; children: ReactNode;
 }) {
   const enabled = reviewDraftsEnabled();
-  const activeReviewer = reviewing && reviewerAgentEnabled();
-  const url = answersUrl(review, reviewing);
+  const activeReviewer = !review.viewerDidAuthor && reviewerAgentEnabled();
+  const url = answersUrl(review);
   const client = useQueryClient();
   const previousCompleted = useRef<Set<string> | null>(null);
   const { data: latest, isPending: loadingAnswers, isFetching } = useQuery({
@@ -77,7 +76,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children, revie
     if (before && [...completed].some(id => !before.has(id))) onAnswered();
   }, [hidden, isFetching, results, onAnswered]);
   const answers = useMemo(() => new Map(latest?.map(a => [a.thread, a])), [latest]);
-  const threads = useMemo(() => results && !stale ? bulkThreads(review.threads, answers) : [], [review.threads, answers, results, stale]);
+  const threads = useMemo(() => review.viewerDidAuthor && results && !stale ? bulkThreads(review.threads, answers) : [], [review.viewerDidAuthor, review.threads, answers, results, stale]);
   const target = useMemo(() => bulkTargetKey(review.revision, threads), [review.revision, threads]);
   const draft = useAgentInstructions();
   const { text, open, close } = draft;
@@ -112,10 +111,9 @@ export function AgentReview({ review, hidden, stale, onAnswered, children, revie
 
   return <AgentAnswers.Provider value={(enabled || activeReviewer) && loadingAnswers ? undefined : answers}>
     <ReviewStale value={stale}>{children}</ReviewStale>
-    {/* Clear the host's previous count when switching modes inside the same frame. */}
-    <AgentInstructionsDialog draft={draft} head={enabled && !hidden ? review.head : undefined} pr={review.url}
-      target={target} count={reviewing ? 0 : threads.length} waiting={!reviewing && waiting} blocked={blocked}
-      pending={!reviewing && (isPending || sendingThread)}
+    <AgentInstructionsDialog draft={draft} head={review.viewerDidAuthor && enabled && !hidden ? review.head : undefined} pr={review.url}
+      target={target} count={threads.length} waiting={waiting} blocked={blocked}
+      pending={isPending || sendingThread}
       error={error} onSend={sendAll} reset={reset} />
   </AgentAnswers.Provider>;
 }

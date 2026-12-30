@@ -73,7 +73,7 @@ function privateConversations(reviewing: boolean, answers?: Map<string, Answer>)
   const roots = new Map<string, LineReceipt>();
   for (const answer of Array.from(answers?.values() ?? []).reverse()) {
     const anchor = answer.selection;
-    if (!anchor || !!anchor.reviewer !== reviewing) continue;
+    if (!anchor || (anchor.reviewer && !reviewing)) continue;
     const note = savedReceipt(answer);
     if (!note) continue;
     const parent = anchor.replyTo && roots.get(anchor.replyTo);
@@ -82,7 +82,7 @@ function privateConversations(reviewing: boolean, answers?: Map<string, Answer>)
     } else {
       const entry = { anchor, note };
       roots.set(note.id, entry);
-      const key = anchor.reviewer?.finding?.id ?? anchor.path;
+      const key = anchor.reviewer?.finding?.id ?? anchor.reviewer?.threadUrl ?? anchor.path;
       const notes = byFile.get(key) ?? [];
       notes.push(entry);
       byFile.set(key, notes);
@@ -197,7 +197,7 @@ function FileDiff(props: FileFrameProps & {
           {split && thread.diffSide !== 'LEFT' && <td colSpan={2} />}
           <td colSpan={split ? 1 : 2} className={background + ' border-r border-border-muted'} />
           <td colSpan={split ? 1 : 2} className={background + ' px-3 py-2 [&>article]:max-w-3xl'}>
-            <Thread thread={thread} />
+            <Thread thread={thread} notes={props.privateNotes.get(thread.url)} />
           </td>
           {split && thread.diffSide === 'LEFT' && <td colSpan={2} />}
         </tr>;
@@ -245,7 +245,7 @@ function FileDiff(props: FileFrameProps & {
       )}
       beforeRows={fileThreads && (
         <div className="border-t border-border px-3 py-2 [&>article]:max-w-3xl">
-          {fileThreads.map(thread => <Thread key={thread.url} thread={thread} />)}
+          {fileThreads.map(thread => <Thread key={thread.url} thread={thread} notes={props.privateNotes.get(thread.url)} />)}
         </div>
       )}
       renderRows={tokens => file.hunks.map(hunk => renderHunk(hunk, tokens))}
@@ -334,7 +334,7 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     // A new reply can invalidate an edited suggestion even when the code is identical.
     return review.threads.some(thread => {
       const editing = [...drafts.keys()].some(key => key.startsWith('follow-up:' + thread.url + ':') && key.endsWith(':draft')) ||
-        drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url);
+        drafts.has('suggestion:' + thread.url) || drafts.has('change:' + thread.url) || drafts.has('ask:' + thread.url + ':draft');
       if (!editing && !drafts.has('thread:' + thread.url + ':draft') && !drafts.has('quote:' + thread.url)) return false;
       const updated = next.threads.find(t => t.url === thread.url);
       if (!updated || (updated.isOutdated && updated.isResolved)) return true;
@@ -351,9 +351,6 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.savePendingPosition();
   });
   const stale = isFetching ? 'refreshing' : error instanceof RevisionConflict ? 'revision' : error ? 'failed' : null;
-  const [params] = useSearchParams();
-  const mode = params.get('reviewMode');
-  const reviewing = mode === 'reviewer' || (mode !== 'standard' && review.viewerDidAuthor === false);
   const conflict = review.mergeable === 'UNKNOWN' || review.mergeable === 'CONFLICTING';
   const resolution = useMutation({
     mutationKey: ['resolve-conflicts', review.url, conflict ? review.baseBranch : null],
@@ -363,9 +360,9 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   });
   return <CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
-    <AgentReview reviewing={reviewing} review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
-      <ReviewDiff reviewing={reviewing} hidden={hidden} key={review.revision} review={review} viewport={viewport}
-        conflict={conflict && <MergeConflict review={review} canResolve={review.viewerDidAuthor && !reviewing}
+    <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch} key={review.url}>
+      <ReviewDiff hidden={hidden} key={review.revision} review={review} viewport={viewport}
+        conflict={conflict && <MergeConflict review={review} canResolve={review.viewerDidAuthor}
           resolution={resolution} refresh={hidden ? undefined : refetch} />}
         banner={isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
@@ -377,24 +374,13 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   </CommentDraftContext>;
 }
 
-function ReviewDiff({ review, viewport, banner, conflict, reviewing, hidden }: {
-  reviewing: boolean; hidden: boolean;
+function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
+  hidden: boolean;
   conflict: React.ReactNode;
   review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null>; banner: React.ReactNode;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const drafts = useContext(CommentDraftContext);
-  const [switchError, setSwitchError] = useState('');
-  function switchMode() {
-    if (drafts && hasDraft(drafts)) {
-      setSwitchError('Finish or cancel your open comment before switching.');
-      return;
-    }
-    const params = new URLSearchParams(searchParams);
-    params.set('reviewMode', reviewing ? 'standard' : 'reviewer');
-    setSwitchError('');
-    setSearchParams(params, { replace: true, preventScrollReset: true });
-  }
+  const reviewing = !review.viewerDidAuthor;
   const { revision } = review;
   const diff = useMemo(() => {
     const parsed = parseDiff(review.patch, { includeBlobIds: true });
@@ -488,13 +474,6 @@ function ReviewDiff({ review, viewport, banner, conflict, reviewing, hidden }: {
           {conflict}
         </div>
         {openedConversation && <div className="space-y-2 px-4 pb-3">
-          {(!review.viewerDidAuthor || searchParams.has('reviewMode')) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-            {reviewing && <span>Drafts stay private in this checkout.</span>}
-            <button className="text-accent hover:underline" onClick={switchMode}>
-              {reviewing ? 'Switch to GitHub comments' : 'Return to private review'}
-            </button>
-            {switchError && <span role="alert">{switchError}</span>}
-          </div>}
           {reviewing ? <DraftCard /> : <PrActions />}
           <Discussion notes={questions} />
           {generalDrafts.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}
@@ -502,10 +481,10 @@ function ReviewDiff({ review, viewport, banner, conflict, reviewing, hidden }: {
             <summary className="cursor-pointer text-sm">Dismissed drafts ({dismissed.length})</summary>
             {dismissed.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}
           </details>}
-          {conversation.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
+          {conversation.map(thread => <Thread key={thread.url} thread={thread} notes={privateNotes.get(thread.url)} hunkTheme={theme} />)}
           {earlier.length > 0 && <details onToggle={e => { if (e.currentTarget.open) setOpenedEarlier(true); }}>
             <summary className="cursor-pointer py-2 font-medium">Earlier inline comments ({earlier.length})</summary>
-            {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} hunkTheme={theme} />)}
+            {openedEarlier && earlier.map(thread => <Thread key={thread.url} thread={thread} notes={privateNotes.get(thread.url)} hunkTheme={theme} />)}
           </details>}
         </div>}
       </div>
