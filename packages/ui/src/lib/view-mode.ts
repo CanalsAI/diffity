@@ -6,12 +6,9 @@ const COOKIE_NAME = 'diffity-view-mode';
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
   const current = new URL(currentUrl);
   const next = new URL(nextUrl);
-  const keys = current.pathname === '/pr' ? ['view', 'reviewMode'] : ['view'];
-  const viewChanged = keys.some(key => current.searchParams.get(key) !== next.searchParams.get(key));
-  for (const key of keys) {
-    current.searchParams.delete(key);
-    next.searchParams.delete(key);
-  }
+  current.searchParams.delete('view');
+  next.searchParams.delete('view');
+  const viewChanged = currentUrl.searchParams.get('view') !== nextUrl.searchParams.get('view');
   return current.href === next.href && viewChanged ? false : defaultShouldRevalidate;
 }
 

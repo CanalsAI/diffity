@@ -1,6 +1,6 @@
-import { DraftsUrl } from './review-drafts';
+import { Discussion, general, useAsking, type LineReceipt } from './review-drafts';
 import { AgentAnswers } from './pr-agent-review';
-import { canReply, conversationVersion } from '../../lib/pr-agent';
+import { canReply, conversationVersion, reviewerAgentEnabled, threadContext } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
 import { PrCommentMenu } from './pr-comment-menu';
 import { CommentEditor } from './comment-form';
@@ -71,7 +71,7 @@ function OriginalHunk({ path, patch, theme }: { path: string; patch: string; the
 
 type CommentChange = Extract<PublishedAction, { kind: 'edit' | 'delete' }>;
 
-export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkTheme?: 'dark' | 'light' }) {
+export function PrThread({ thread, hunkTheme, notes }: { thread: PublishedThread; notes?: LineReceipt[]; hunkTheme?: 'dark' | 'light' }) {
   const review = useContext(ReviewContext)!;
   const client = useQueryClient();
   const [draft, setChange] = useCommentDraftState<CommentChange | null>('change:' + thread.url, null);
@@ -86,10 +86,11 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
   });
   const cancelChange = () => { update.reset(); setChange(null); };
   const answer = useContext(AgentAnswers)?.get(thread.url);
+  const [asking, setAsking] = useAsking('thread:' + thread.url + ':asking');
+  const canAsk = !review.viewerDidAuthor && reviewerAgentEnabled();
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
-  const reviewing = !!useContext(DraftsUrl);
-  const onQuote = !reviewing && canReply(thread)
+  const onQuote = canReply(thread)
     ? (text: string) => setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')
     : undefined;
   const first = thread.comments[0];
@@ -112,7 +113,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         <span className="min-w-0 flex-1 truncate">{thread.line && <>Comment on line <b>{thread.diffSide === 'LEFT' ? 'L' : 'R'}{thread.line}</b> · </>}
           {bot ? 'Bugbot · ' + (title || 'Review summary') : first?.author || 'Conversation'}</span>
         {!open && ready && <span className="shrink-0 text-xs text-accent">
-          {answer?.suggestion && !thread.isResolved && canReply(thread) ? 'Reply ready' : 'Agent answered'}
+          {review.viewerDidAuthor && answer?.suggestion && !thread.isResolved && canReply(thread) ? 'Reply ready' : 'Agent answered'}
         </span>}
         {replies > 0 && <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
         {[thread.isOutdated && 'Outdated', thread.isResolved && 'Resolved'].filter(Boolean).map(label =>
@@ -121,7 +122,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
       {open && <>{hunkTheme && thread.path && <div className="border-t border-border px-4 py-2 font-mono text-xs">{thread.path}
         {thread.hunk && <OriginalHunk theme={hunkTheme} path={thread.path} patch={thread.hunk} />}</div>}
       {thread.comments.map((c, i) => {
-        const actions = reviewing ? undefined : c.actions;
+        const actions = c.actions;
         const active = change?.comment === actions?.id ? change : null;
         return <div key={actions?.id ?? i} className="space-y-2 border-t border-border px-4 py-3">
           <header className="flex items-center gap-2 text-sm">
@@ -151,7 +152,13 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
         </div>;
       })}
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
-        {!reviewing && <div className="w-full"><PrActions thread={thread} quote={quote} setQuote={setQuote} /></div>}
+        <div className="w-full space-y-2">
+          <Discussion notes={notes} />
+          {asking && canAsk ? <PrActions key="question"
+            lines={{ ...general, snippet: JSON.stringify(threadContext(thread)), reviewer: { threadUrl: thread.url } }}
+            onCancel={() => setAsking(false)} onSent={() => setAsking(false)} />
+            : <PrActions thread={thread} quote={quote} setQuote={setQuote} onAsk={canAsk ? () => setAsking(true) : undefined} />}
+        </div>
         <a href={thread.url} target="_blank" rel="noreferrer" className="ml-auto text-xs text-accent hover:underline">View on GitHub</a>
       </footer></>}
     </details>

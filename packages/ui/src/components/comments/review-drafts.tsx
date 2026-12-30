@@ -84,18 +84,25 @@ const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:b
 
 export type LineReceipt = { anchor: Lines; note: Receipt; replies?: Receipt[] };
 
-export function Discussion({ notes }: { notes?: LineReceipt[] }) {
+export function Discussion({ notes, draft }: { notes?: LineReceipt[]; draft?: ReviewDraft }) {
   const answers = useContext(AgentAnswers);
   return notes?.map(({ anchor, note, replies }) => {
     const latest = answers?.get(replies?.at(-1)?.id ?? note.id);
     return <div key={note.id} className="space-y-2">
-      <PrivateConversation lines={anchor} note={note} replies={replies} />
+      <PrivateConversation lines={draft ? { ...anchor, reviewer: { finding: { id: draft.id, body: draft.body } } } : anchor}
+        note={note} replies={replies} />
       <DraftCard lines={anchor.start ? anchor : undefined} answer={{ id: note.id, body: latest?.summary ?? '' }} />
     </div>;
   });
 }
 
-const general: Lines = { file: GENERAL_THREAD_FILE_PATH, path: GENERAL_THREAD_FILE_PATH, side: 'new', start: 0, end: 0, snippet: '' };
+export const general: Lines = { file: GENERAL_THREAD_FILE_PATH, path: GENERAL_THREAD_FILE_PATH, side: 'new', start: 0, end: 0, snippet: '' };
+
+export function useAsking(key: string) {
+  const drafts = useContext(CommentDraftContext)!;
+  const [asking, setAsking] = useCommentDraftState(key, false);
+  return [drafts.has(key) && asking, setAsking] as const;
+}
 
 export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }: {
   answer?: { id: string; body: string };
@@ -114,7 +121,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
   const [localEdit, setEdit] = useCommentDraftState<{ body: string; version?: number } | null>(draftKey, null);
   // A save can finish on a previous instance after this editor remounts.
   const edit = drafts.has(draftKey) ? localEdit : null;
-  const [asking, setAsking] = useCommentDraftState(key + ':asking', false);
+  const [asking, setAsking] = useAsking(key + ':asking');
   const mutationKey = ['save-draft', url, key];
   const save = useMutation({
     mutationKey, scope: { id: url }, retry: false,
@@ -191,7 +198,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
       </fieldset>
       {error}
     </CommentCard>
-    <Discussion notes={notes} />
+    <Discussion notes={notes} draft={draft} />
     {question}
   </div>;
 }
