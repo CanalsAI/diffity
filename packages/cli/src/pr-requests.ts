@@ -35,7 +35,7 @@ export function createRequest(pr: string, head: string, { instructions, threads,
         return { question: turn.instructions, answer: turn.summary };
       });
       const regenerate = followUp.regenerate === true;
-      if (regenerate && (thread.isResolved || (thread.id && !thread.viewerCanReply))) {
+      if (regenerate && (root.replied || thread.isResolved || (thread.id && !thread.viewerCanReply))) {
         throw new Error('This conversation is no longer open for replies.');
       }
       const context = { ...thread, replyTo: root.request, privateConversation, regenerate };
@@ -121,6 +121,8 @@ interface Answer {
   summary: string | null;
   suggestion: string | null;
   suggestionRequest?: string;
+  regenerating?: boolean;
+  replied: number | null;
   instructions: string;
   created: number;
   selection?: RequestBody['selection'];
@@ -136,7 +138,8 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     (SELECT first.instructions FROM pr_requests AS first WHERE first.request = r.request AND first.item = 1) AS instructions,
     json_extract(context, '$.version') AS version,
     json_extract(context, '$.replyTo') AS parent, json_extract(context, '$.url') AS url,
-    json_extract(context, '$.regenerated') AS regenerated,
+    json_extract(context, '$.regenerated') AS regenerated, json_extract(context, '$.regenerate') AS regenerate,
+    json_extract(context, '$.replied') AS replied,
     json_remove(json_extract(context, '$.selection'), '$.conversation') AS anchor,
     CASE WHEN summary IS NULL THEN unixepoch() - created END AS pendingSeconds,
     summary IS NOT NULL OR json_extract(context, '$.delivered') IS 1 AS confirmed
@@ -149,11 +152,11 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
       AND (thread != request OR json_extract(context, '$.replyTo') IS NOT NULL OR (head = @head AND (@revision IS NULL OR
         coalesce(json_extract(context, '$.selection.revision'), @revision) = @revision)))
     ORDER BY rowid DESC`)
-    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; regenerated: number | null; parent: string | null; url: string | null })[];
+    .all({ pr, head, branch: getCurrentBranch(), history: Number(historyOnly), revision: revision ?? null }) as (Answer & { anchor: string | null; regenerated: number | null; regenerate: number | null; parent: string | null; url: string | null })[];
   const versions = new Map<string, Map<string | null, Answer>>();
   // Bulk requests share an ID across threads. Group each private exchange by both ID and URL.
   const roots = new Map<string, Answer>();
-  for (const { anchor, parent, url, regenerated, ...row } of rows) {
+  for (const { anchor, parent, url, regenerated, regenerate, ...row } of rows) {
     if (anchor && row.thread === row.request) row.selection = JSON.parse(anchor);
     if (parent) row.suggestion = null; // Only expose the current draft on its GitHub thread.
     if (row.thread !== row.request) roots.set(row.request + row.thread, row);
@@ -163,11 +166,12 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
     if (!current || (!current.summary && row.summary)) attempts.set(row.version, row);
     versions.set(row.thread, attempts);
   }
-  for (const { request, parent, url, regenerated, suggestion } of rows.reverse()) {
+  for (const { request, parent, url, regenerated, regenerate, suggestion } of rows.reverse()) {
     if (!parent || !url) continue;
     const root = roots.get(parent + url);
     if (!root) continue;
     (root.followUps ??= []).push(request);
+    if (regenerate) root.regenerating = true;
     // A dismissed or posted replacement must still supersede older drafts.
     if (regenerated) {
       root.suggestionRequest = request;
@@ -176,6 +180,7 @@ export function getAnswers(pr: string, head: string, historyOnly = false, revisi
   }
   return [...versions.values()].map(attempts => {
     const [latest, ...earlier] = attempts.values();
+    if (latest.replied) latest.suggestion = null;
     if (earlier.length) latest.earlier = earlier.map(row => ({ ...row, suggestion: null }));
     return latest;
   });
@@ -206,23 +211,33 @@ export function dismissSuggestion(pr: string, request: string, thread: string) {
 }
 
 // Claim the draft before calling GitHub so two tabs cannot post it concurrently.
-export async function publishSuggestion(pr: string, head: string, draft: { request: string; thread: string; revision?: string }, post: () => Promise<void>) {
+export async function publishSuggestion(pr: string, head: string, draft: { request: string; thread: string; revision?: string; manual?: boolean }, post: () => Promise<void>) {
   const db = getDb();
   const { request, thread } = draft;
   const branch = getCurrentBranch();
   const original = db.transaction(() => {
     const row = getAnswers(pr, head, false, draft.revision).find(answer => answer.thread === thread);
-    if (!row?.suggestion || (row.suggestionRequest ?? row.request) !== request || !dismissSuggestion(pr, request, thread)) {
+    if (!row?.summary || row.regenerating || row.replied || (row.suggestionRequest ?? row.request) !== request ||
+        (!draft.manual && !row.suggestion)) {
       throw new Error('This draft is no longer available. Refresh the PR.');
     }
-    return row.suggestion;
+    // Claim this conversation version too, so a stale tab can't regenerate
+    // a draft while GitHub is still processing a suggested or manual reply.
+    db.prepare("UPDATE pr_requests SET context = json_set(context, '$.replied', 1) WHERE pr = ? AND request = ? AND thread = ?")
+      .run(pr, row.request, thread);
+    if (row.suggestion) dismissSuggestion(pr, request, thread);
+    return row;
   }).immediate();
   try {
     await post();
   } catch (error) {
     if (error instanceof UnconfirmedComment) throw error;
-    db.prepare(`UPDATE pr_requests SET suggestion = ? WHERE pr = ? AND branch = ? AND request = ? AND COALESCE(json_extract(context, '$.url'), thread) = ?`)
-      .run(original, pr, branch, request, thread);
+    db.transaction(() => {
+      db.prepare("UPDATE pr_requests SET context = json_remove(context, '$.replied') WHERE pr = ? AND request = ? AND thread = ?")
+        .run(pr, original.request, thread);
+      if (original.suggestion) db.prepare(`UPDATE pr_requests SET suggestion = ? WHERE pr = ? AND branch = ? AND request = ? AND COALESCE(json_extract(context, '$.url'), thread) = ?`)
+        .run(original.suggestion, pr, branch, request, thread);
+    })();
     throw error;
   }
 }
