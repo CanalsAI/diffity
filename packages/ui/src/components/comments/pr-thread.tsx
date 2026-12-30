@@ -87,7 +87,7 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
   const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
   const [quote, setQuote] = useCommentDraftState<QuoteDraft | null>('quote:' + thread.url, null);
-  const onQuote = canReply(thread)
+  const onQuote = !quote && canReply(thread)
     ? (text: string) => setQuote({ text: text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n' })
     : undefined;
   const first = thread.comments[0];

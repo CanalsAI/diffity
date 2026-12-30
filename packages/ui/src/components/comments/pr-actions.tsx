@@ -145,7 +145,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   followUpTo?: string;
   threadReply?: ThreadFollowUp;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
-  thread?: PublishedThread; lines?: Lines; quote?: QuoteDraft | null; setQuote?: React.Dispatch<React.SetStateAction<QuoteDraft | null>>;
+  thread?: PublishedThread; lines?: Lines; quote?: QuoteDraft | null; setQuote?: (value: QuoteDraft | null) => void;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
@@ -259,10 +259,10 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
           await postGitHubAction(review, action, draft);
         } catch (error) {
           const status = error instanceof Error ? error.cause : undefined;
-          if (!draft || (typeof status === 'number' && status < 500)) throw error;
+          if ((!draft && !quote) || (typeof status === 'number' && status < 500)) throw error;
           // A quote has its own editor over the existing draft. Leave both intact.
           if (quote) {
-            setQuote?.(active => active === quote ? { ...quote, unconfirmed: true } : active);
+            setQuote?.({ ...quote, unconfirmed: true });
           } else {
             setEdit(null);
             setDraft(text);
@@ -288,7 +288,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   const replyLabel = thread && !thread.id ? 'Reply in the PR conversation on GitHub' : reply;
   const label = suggested ? 'Suggested GitHub reply' : current === 'agent' ? 'Private instructions for your workspace agent' : replyLabel;
   function resetComposer() {
-    if (quote) return setQuote?.(active => active === quote ? null : active);
+    if (quote) return setQuote?.(null);
     setMode(initialMode);
     setDraft('');
   }
