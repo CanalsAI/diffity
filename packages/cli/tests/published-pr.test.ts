@@ -31,3 +31,48 @@ test('an older response cannot restore a stale revision after a newer poll', () 
   assert.equal(cache.get(url)?.revision, 'current');
   assert.equal(cache.begin(url, 'base..previous').knownPatch, null);
 });
+
+test('a checked revision stays unwritable until the client commits it', () => {
+  const cache = new PublishedRevisions();
+  const next = { ...review, head: 'next', revision: 'next' };
+  cache.begin(url, null).record(review);
+  cache.begin(url, 'base..head').stage(next);
+
+  assert.equal(cache.get(url)?.revision, 'current');
+  assert.equal(cache.commit(url, 'other'), null);
+  assert.equal(cache.commit(url, 'next'), 'updated');
+  assert.equal(cache.get(url)?.revision, 'next');
+  assert.equal(cache.begin(url, 'base..next').knownPatch, 'base..next');
+  assert.equal(cache.commit(url, 'next'), 'current');
+});
+
+test('releasing a commit the view rejected restores the revision it replaced', () => {
+  const cache = new PublishedRevisions();
+  const next = { ...review, head: 'next', revision: 'next' };
+  cache.begin(url, null).record(review);
+  cache.begin(url, 'base..head').stage(next);
+  assert.equal(cache.commit(url, 'next'), 'updated');
+  // A later poll of the same revision must keep the previous one restorable.
+  cache.begin(url, 'base..next').record(next);
+
+  assert.equal(cache.release(url, 'nope'), false);
+  assert.equal(cache.release(url, 'current'), true);
+  assert.equal(cache.get(url)?.revision, 'current');
+  assert.equal(cache.begin(url, 'base..head').knownPatch, 'base..head');
+  assert.equal(cache.release(url, 'current'), true);
+});
+
+test('an older check cannot replace a revision recorded while it was in flight', () => {
+  const cache = new PublishedRevisions();
+  const stale = { ...review, head: 'stale', revision: 'stale' };
+  cache.begin(url, null).record(review);
+  const slow = cache.begin(url, 'base..head');
+  slow.stage(stale);
+  cache.begin(url, 'base..head').record({ ...review, head: 'newer', revision: 'newer' });
+
+  assert.equal(cache.commit(url, 'stale'), null);
+  assert.equal(cache.get(url)?.revision, 'newer');
+  slow.stage(stale);
+  assert.equal(cache.commit(url, 'stale'), null);
+  assert.equal(cache.get(url)?.revision, 'newer');
+});

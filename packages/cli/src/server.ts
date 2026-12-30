@@ -491,6 +491,31 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendError(res, 400, 'Expected a GitHub pull request');
             return;
           }
+          const pinning = url.searchParams.has('commit') || url.searchParams.has('release');
+          const revisionPin = url.searchParams.get(url.searchParams.has('commit') ? 'commit' : 'release');
+          if (pinning) {
+            if (req.method !== 'GET' || drafts !== null || submit !== null || agentHead !== null ||
+                (url.searchParams.has('commit') && url.searchParams.has('release')) ||
+                !revisionPin || !/^[a-f0-9]{64}$/.test(revisionPin)) {
+              sendError(res, 400, 'Expected a published revision');
+              return;
+            }
+            if (url.searchParams.has('release')) {
+              if (!publishedRevisions.release(pr, revisionPin)) {
+                sendError(res, 409, 'The PR changed while refreshing. Try again.');
+                return;
+              }
+              sendJson(res, { ok: true });
+              return;
+            }
+            const committed = publishedRevisions.commit(pr, revisionPin);
+            if (!committed) {
+              sendError(res, 409, 'The PR changed while refreshing. Try again.');
+              return;
+            }
+            sendJson(res, { updated: committed === 'updated' });
+            return;
+          }
           const { owner, repo, number } = match;
           const origin = githubRemote.owner + '/' + githubRemote.repo;
           if (submit !== null) {
@@ -605,8 +630,10 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const review = await getPublishedReview(owner, repo, number, undefined, load.knownPatch);
-          // A background check must not switch the writable revision under an open editor.
+          // A check must not switch the writable revision: the editor may have opened
+          // while this refresh was in flight, and the client commits only if it adopts.
           if (!url.searchParams.has('check') || review.revision === publishedRevisions.get(pr)?.revision) load.record(review);
+          else load.stage(review);
           sendJson(res, review);
           return;
         }

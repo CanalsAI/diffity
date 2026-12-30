@@ -56,6 +56,11 @@ async function fetchReview(pr: string, signal: AbortSignal, current?: PublishedR
   return { ...next, patch: current.patch, revision: current.revision };
 }
 
+function pinRevision(pr: string, kind: 'commit' | 'release', revision: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ pr, [kind]: revision });
+  return apiFetch<{ updated?: boolean }>('/api/github/published-review?' + params, signal ? { signal } : undefined);
+}
+
 export function clientLoader({ request }: Route.ClientLoaderArgs) {
   const pr = new URL(request.url).searchParams.get('pr') ?? '';
   return fetchReview(pr, request.signal);
@@ -347,13 +352,22 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     queryKey: ['published-review', loaderData.url],
     initialData: loaderData, staleTime: Infinity, gcTime: 0,
     queryFn: async ({ signal }): Promise<PublishedReview> => {
-      const editing = hasOpenEditor();
-      const next = await fetchReview(loaderData.url, signal, review, editing);
-      if (next.revision !== review.revision && (editing || hasOpenEditor())) {
+      // Always check first. An editor opened while GitHub is loading must keep
+      // saving against the revision on screen, so this request cannot pin a new one.
+      const next = await fetchReview(loaderData.url, signal, review, true);
+      const switching = next.revision !== review.revision;
+      if (switching && hasOpenEditor()) {
         throw new RevisionConflict('The code changed. Finish or cancel your draft before refreshing the PR.');
       }
       if (wouldDiscardDraft(next)) {
         throw new Error('A conversation changed. Finish or cancel your reply before refreshing the PR.');
+      }
+      if (switching) {
+        const { updated } = await pinRevision(loaderData.url, 'commit', next.revision, signal);
+        if (hasOpenEditor()) {
+          if (updated) await pinRevision(loaderData.url, 'release', review.revision);
+          throw new RevisionConflict('The code changed. Finish or cancel your draft before refreshing the PR.');
+        }
       }
       viewport.current?.savePendingPosition();
       if (!signal.aborted) setChanged(false);
@@ -492,9 +506,12 @@ function ReviewDiff({ review, viewport, banner, conflict, hidden, onChanged }: {
       setSearchParams(params, { replace: true, preventScrollReset: true });
     }
   }
+  // Moved earlier drafts stay unmatched until blob checks finish. Hold the one-shot
+  // expand until then, or files that only contain those drafts stay collapsed.
+  const earlierLoading = !!data?.earlierCount && !history.error && (!previous || previous.some(draft => draft.checking));
   const { sidebarProps, viewProps, search, showHelp, setShowHelp } = useDiffControls({
     diff, diffViewRef: viewport, autoCollapse, setViewMode: changeMode, initialViewed,
-    filesWithComments: commentCounts, commentsLoading: reviewing && !data && !error,
+    filesWithComments: commentCounts, commentsLoading: reviewing && !error && (!data || earlierLoading),
   });
   function jumpToThread(path: string, id: string | null = null) {
     if (id) setPanel('closed');
