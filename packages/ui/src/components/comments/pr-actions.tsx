@@ -18,6 +18,7 @@ const secondary = 'rounded-md border border-border px-2.5 py-1.5 text-xs hover:b
 type Mode = 'agent' | 'github' | 'unconfirmed' | null;
 type Action = 'agent' | 'github' | 'resolve' | 'unresolve' | 'dismiss' | 'regenerate';
 
+export interface QuoteDraft { text: string; unconfirmed?: boolean }
 export interface Receipt extends Comment { status: 'sent' | 'queued' | 'unconfirmed' }
 
 export function postGitHubAction(review: PublishedReview, action: PublishedAction, draft?: Pick<Answer, 'request' | 'thread'> & { manual?: boolean }) {
@@ -144,7 +145,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   followUpTo?: string;
   threadReply?: ThreadFollowUp;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
-  thread?: PublishedThread; lines?: Lines; quote?: string | null; setQuote?: (text: string | null) => void;
+  thread?: PublishedThread; lines?: Lines; quote?: QuoteDraft | null; setQuote?: React.Dispatch<React.SetStateAction<QuoteDraft | null>>;
   onSent?: (note: Receipt) => void; onCancel?: () => void;
 }) {
   const review = useContext(ReviewContext)!;
@@ -189,7 +190,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   if (storage && suggestion && edited === undefined) {
     try { replyDraft = sessionStorage.getItem(storage) ?? suggestion; } catch {}
   }
-  const text = suggested ? replyDraft! : quote ?? draft;
+  const text = suggested ? replyDraft! : quote?.text ?? draft;
   const regeneration = thread && canAddress(thread) && canReply(thread) && reviewDraftsEnabled() &&
     latest?.summary && !answer?.replied && replyTo !== latest.request && !outdatedEdit &&
     (!current || (suggested && (!text.trim() || text === suggestion)))
@@ -260,10 +261,13 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
           const status = error instanceof Error ? error.cause : undefined;
           if (!draft || (typeof status === 'number' && status < 500)) throw error;
           // A quote has its own editor over the existing draft. Leave both intact.
-          if (quote != null) throw new Error(unconfirmedReply);
-          setEdit(null);
-          setDraft(text);
-          setMode('unconfirmed');
+          if (quote) {
+            setQuote?.(active => active === quote ? { ...quote, unconfirmed: true } : active);
+          } else {
+            setEdit(null);
+            setDraft(text);
+            setMode('unconfirmed');
+          }
           void client.invalidateQueries({ queryKey: [answersUrl(review)] });
           return;
         }
@@ -284,7 +288,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
   const replyLabel = thread && !thread.id ? 'Reply in the PR conversation on GitHub' : reply;
   const label = suggested ? 'Suggested GitHub reply' : current === 'agent' ? 'Private instructions for your workspace agent' : replyLabel;
   function resetComposer() {
-    if (quote != null) return setQuote?.(null);
+    if (quote) return setQuote?.(active => active === quote ? null : active);
     setMode(initialMode);
     setDraft('');
   }
@@ -297,7 +301,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
     {pending && <p role="status" className="text-xs"><ProgressLabel>
       {(mutation.variables ?? current) === 'agent' ? 'Sending to workspace agent…' : 'Sending…'}
     </ProgressLabel></p>}
-    {mode === 'unconfirmed' && quote == null && <p role="alert" className="text-xs text-deleted">
+    {(quote ? quote.unconfirmed : mode === 'unconfirmed') && <p role="alert" className="text-xs text-deleted">
       {unconfirmedReply}
     </p>}
     {mutation.error && <p role="alert" className="text-xs text-deleted">{mutation.error.message}</p>}
@@ -370,7 +374,7 @@ export function PrActions({ thread, lines, followUpTo, threadReply, textareaRef,
             setEdit(e.target.value === suggestion ? null : { storage, text: e.target.value });
             try { sessionStorage.setItem(storage, e.target.value); } catch {}
           }
-          else if (quote != null) setQuote?.(e.target.value);
+          else if (quote) setQuote?.({ ...quote, text: e.target.value });
           else setDraft(e.target.value);
         }}
         onKeyDown={e => {

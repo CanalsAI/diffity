@@ -3,7 +3,7 @@ import { canReply, conversationVersion } from '../../lib/pr-agent';
 import { useCommentDraftState } from './comment-drafts';
 import { PrCommentMenu } from './pr-comment-menu';
 import { CommentEditor } from './comment-form';
-import { PrActions, ReviewContext, postGitHubAction } from './pr-actions';
+import { PrActions, ReviewContext, postGitHubAction, type QuoteDraft } from './pr-actions';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import Markdown from 'react-markdown';
@@ -86,9 +86,9 @@ export function PrThread({ thread, hunkTheme }: { thread: PublishedThread; hunkT
   const cancelChange = () => { update.reset(); setChange(null); };
   const answer = useContext(AgentAnswers)?.get(thread.url);
   const ready = answer?.version === conversationVersion(thread) && answer?.summary;
-  const [quote, setQuote] = useCommentDraftState<string | null>('quote:' + thread.url, null);
+  const [quote, setQuote] = useCommentDraftState<QuoteDraft | null>('quote:' + thread.url, null);
   const onQuote = canReply(thread)
-    ? (text: string) => setQuote(text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n')
+    ? (text: string) => setQuote({ text: text.trim().split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n' })
     : undefined;
   const first = thread.comments[0];
   const bot = isBugbot(first?.author);
