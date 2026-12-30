@@ -109,13 +109,16 @@ export function DiffView({
   function rememberRow(main: HTMLElement) {
     const rect = main.getBoundingClientRect();
     const focused = document.activeElement;
-    const bounds = focused && focused !== main && main.contains(focused) ? focused.getBoundingClientRect() : null;
+    // Sticky file controls stay put even when the code underneath them moves.
+    const bounds = focused && focused !== main && main.contains(focused) && !focused.closest('.sticky')
+      ? focused.getBoundingClientRect() : null;
     const hit = bounds && bounds.bottom > rect.top && bounds.top < rect.bottom
       ? focused
       : document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    // A reply can replace the message under the cursor. Prefer its stable row,
-    // unless we're typing in an editor that can move within that row.
-    const element = hit instanceof HTMLTextAreaElement ? hit : hit?.closest('tr') ?? hit;
+    // Skip tables inside messages that may be replaced. Track an active
+    // editor directly since it can move within the thread.
+    const thread = hit?.closest('[data-thread-id]') ?? hit;
+    const element = hit instanceof HTMLTextAreaElement ? hit : thread?.closest('tr') ?? thread;
     const file = element?.closest('[data-index]');
     reading.current = element && file ? {
       element, file, offset: element.getBoundingClientRect().top - file.getBoundingClientRect().top,
