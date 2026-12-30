@@ -37,6 +37,19 @@ const patch = [
 ].join('\n');
 const review = { url: pr, head, patch, revision: '1'.repeat(64) };
 
+test('upgrading a database without restore_status preserves existing drafts', () => {
+  const url = pr + '82';
+  saveDraft(url, review.revision, { body: 'Before upgrade', anchor: null });
+  getDb().exec('ALTER TABLE pr_review_drafts DROP COLUMN restore_status');
+  closeDb();
+
+  const [draft] = reviewDrafts(url, review.revision).drafts;
+  assert.equal(draft.body, 'Before upgrade');
+  saveDraft(url, review.revision, { ...draft, status: 'dismissed' });
+
+  assert.equal(reviewDrafts(url, review.revision).drafts[0].restoreStatus, 'included');
+});
+
 test('agent retries preserve private edits and selection across restarts and review rounds', () => {
   const run = startReview(review, head, 1);
   const finding = { body: 'Is this intended?', anchor: { path: 'removed.ts', side: 'old' as const, start: 1, end: 2 } };
