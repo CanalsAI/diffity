@@ -42,9 +42,13 @@ export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revi
       .run(id, pr, head, revision, round, JSON.stringify(ranges));
     return { id, revision, complete: false };
   }).immediate();
-  const findings = run.complete ? [] : reviewDrafts(pr, revision).drafts
-    .filter(draft => draft.source === 'agent')
-    .map(({ anchor, body, status }) => ({ anchor, body, status }));
+  // Submitted findings still inform a resumed review, even though they are no longer drafts.
+  const findings = run.complete ? [] : db.prepare<[string, string], {
+    anchor: string | null; body: string; status: ReviewDraft['status'] | 'submitted';
+  }>(`SELECT json_remove(anchor, '$.snippet') AS anchor, body, status
+    FROM pr_review_drafts WHERE pr = ? AND revision = ? AND source = 'agent' ORDER BY rowid`)
+    .all(pr, revision)
+    .map(({ anchor, body, status }) => ({ anchor: anchor && JSON.parse(anchor), body, status }));
   return { ...run, findings };
 }
 
@@ -105,6 +109,15 @@ export function completeReview(id: string) {
   if (!changed.changes) throw new Error('Review not found in this checkout');
 }
 
+function pendingSubmission(pr: string, revision: string) {
+  const row = getDb().prepare<[string, string], { drafts: string; unconfirmed: string | null }>(`
+    SELECT drafts, CASE WHEN started < unixepoch() - 60 THEN attempt END AS unconfirmed
+    FROM pr_submissions WHERE pr = ? AND revision = ? AND started IS NOT NULL`).get(pr, revision);
+  if (!row) return;
+  const drafts: [string, number, string][] = JSON.parse(row.drafts);
+  return { ids: new Set(drafts.map(([id]) => id)), unconfirmed: row.unconfirmed };
+}
+
 export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
   const db = getDb();
   const run = db.prepare('SELECT round, ranges IS NULL AS complete FROM pr_review_runs WHERE pr = ? AND revision = ? ORDER BY round DESC LIMIT 1')
@@ -114,11 +127,15 @@ export function reviewDrafts(pr: string, revision: string): ReviewDrafts {
   const rows = db.prepare(`SELECT id, source, json_remove(anchor, '$.snippet') AS anchor, body, status, restore_status AS restoreStatus, version
     FROM pr_review_drafts WHERE pr = ? AND revision = ? AND status != 'submitted' ORDER BY rowid`)
     .all(pr, revision) as (Omit<ReviewDraft, 'anchor'> & { anchor: string | null })[];
+  const submission = pendingSubmission(pr, revision);
   return {
-    ...(db.prepare('SELECT 1 FROM pr_submissions WHERE pr = ? AND revision = ? AND started < unixepoch() - 60').get(pr, revision) ? { unconfirmed: true } : {}),
+    ...(submission && (submission.unconfirmed ? { unconfirmed: submission.unconfirmed } : { submitting: true })),
     earlierCount,
     run: run && { round: run.round, complete: !!run.complete },
-    drafts: rows.map(row => ({ ...row, anchor: row.anchor && JSON.parse(row.anchor) })),
+    drafts: rows.map(row => ({
+      ...row, anchor: row.anchor && JSON.parse(row.anchor),
+      ...(submission?.ids.has(row.id) && { locked: true }),
+    })),
   };
 }
 
@@ -134,10 +151,17 @@ export function saveDraft(pr: string, revision: string, input: Pick<EarlierDraft
   if (!('id' in input)) return insert(pr, revision, 'user', input.body, checkAnchor(input.anchor), input.anchor?.snippet);
   const { status, version, id } = input;
   if (!['pending', 'included', 'dismissed'].includes(status)) throw new Error('Invalid review status');
-  const result = getDb().prepare(`UPDATE pr_review_drafts SET body = ?,
-    restore_status = CASE WHEN ? = 'dismissed' THEN coalesce(restore_status, status) END,
-    status = ?, version = version + 1 WHERE pr = ? AND revision = ? AND id = ? AND version = ?`)
-    .run(checkBody(input.body), status, status, pr, revision, id, version);
-  if (!result.changes) throw new Error('This draft changed. Check the latest version before saving.');
-  return id;
+  const db = getDb();
+  // Serialize the check and edit with the reservation made by publishDrafts, even across processes.
+  return db.transaction(() => {
+    if (pendingSubmission(pr, revision)?.ids.has(id)) {
+      throw new Error('This draft is part of a pending submission. Check Finish review before editing.');
+    }
+    const result = db.prepare(`UPDATE pr_review_drafts SET body = ?,
+      restore_status = CASE WHEN ? = 'dismissed' THEN coalesce(restore_status, status) END,
+      status = ?, version = version + 1 WHERE pr = ? AND revision = ? AND id = ? AND version = ? AND status != 'submitted'`)
+      .run(checkBody(input.body), status, status, pr, revision, id, version);
+    if (!result.changes) throw new Error('This draft changed. Check the latest version before saving.');
+    return id;
+  }).immediate();
 }

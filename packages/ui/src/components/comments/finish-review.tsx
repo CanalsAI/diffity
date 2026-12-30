@@ -6,6 +6,7 @@ import { apiFetch } from '../../lib/api';
 import { AlertCircleIcon } from '../icons/alert-circle-icon';
 import { XIcon } from '../icons/x-icon';
 import { MarkdownContent } from '../layout/markdown-content';
+import { StaleDiffBanner } from '../layout/stale-diff-banner';
 import { ProgressLabel } from '../icons/spinner';
 import { primaryActionClass } from './agent-actions';
 import { ReviewStale } from './pr-agent-review';
@@ -47,7 +48,8 @@ function CommentPreview({ drafts, actions }: {
   </div>;
 }
 
-export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
+export function FinishReview({ review, data, hasEdits, onViewSuggestion, onChanged }: {
+  onChanged: () => void;
   review: PublishedReview;
   data: ReviewDrafts;
   hasEdits: () => boolean;
@@ -66,14 +68,15 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
   const current = edit?.revision === review.revision && edit.original === original;
   const body = current ? edit.body : original;
   const [event, setEvent] = useState<ReviewSubmission['event']>('COMMENT');
+  const attempt = data.unconfirmed;
   const changed = preview && !sameSelection(preview, included);
   const inline = preview?.filter(d => d.anchor) ?? [];
   const blocked = !preview || stale || review.pendingReview || changed || saving || body.length > 65536 ||
-    (!body.trim() && (event === 'REQUEST_CHANGES' || (event === 'COMMENT' && !inline.length) || preview?.some(d => !d.anchor)));
+    (!body.trim() && (event === 'REQUEST_CHANGES' || (event === 'COMMENT' && !inline.length)));
 
   const send = useMutation({
     retry: false,
-    mutationFn: (input: ReviewSubmission | { allowRetry: true }) => {
+    mutationFn: (input: ReviewSubmission | { attempt: string; result: 'posted' | 'missing' }) => {
       const params = new URLSearchParams({ pr: review.url, submit: review.revision });
       return apiFetch<ReviewDrafts>('/api/github/published-review?' + params, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Diffity-Action': 'submit' },
@@ -83,14 +86,17 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
     onSuccess: async (updated, input) => {
       await client.cancelQueries({ queryKey: [url] });
       client.setQueryData([url], updated);
-      if ('allowRetry' in input) return;
+      if ('result' in input && input.result === 'missing') return;
       setEdit(null);
       setEvent('COMMENT');
       dialog.current?.close();
-      toast.success('Review submitted to GitHub.');
+      toast.success('result' in input ? 'Review marked as submitted.' : 'Review submitted to GitHub.');
       void client.invalidateQueries({ queryKey: ['published-review'] });
     },
-    onError: () => client.invalidateQueries({ queryKey: [url] }),
+    onError: error => {
+      if (error.cause === 409) onChanged();
+      else return client.invalidateQueries({ queryKey: [url] });
+    },
   });
 
   const save = useSaveDraft('finish');
@@ -124,8 +130,8 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
 
   if (review.state !== 'OPEN') return null;
   return <>
-    <button className={primaryActionClass + ' relative'} disabled={!!saving || !!stale} onClick={open}>
-      Finish review ({included.length})
+    <button className={primaryActionClass + ' relative'} disabled={!!saving || !!stale || !!data.submitting} onClick={open}>
+      {data.submitting ? <ProgressLabel>Submitting…</ProgressLabel> : <>Finish review ({included.length})</>}
     </button>
     <dialog id="finish-review" ref={dialog} aria-label="Finish review" onCancel={e => { if (busy) e.preventDefault(); }}
       onClose={e => { if (!e.currentTarget.open) setPreview(null); }}
@@ -136,6 +142,13 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
         <button aria-label="Close" disabled={busy} onClick={() => dialog.current?.close()}
           className="rounded-md p-1 text-text-secondary hover:bg-hover hover:text-text"><XIcon className="size-5" /></button>
       </header>
+      {!busy && (stale === 'revision' || stale === 'failed') && <StaleDiffBanner
+        message={stale === 'revision' ? 'This PR has changed' : 'Could not refresh this PR'}
+        onRefresh={() => {
+          dialog.current?.close();
+          void client.invalidateQueries({ queryKey: ['published-review'] });
+        }}
+      />}
       <div className="space-y-3 overflow-y-auto [scrollbar-gutter:stable_both-edges] px-5 py-4">
         <label className="block">
           <span className="font-semibold">Review summary</span>
@@ -144,6 +157,9 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
             placeholder="Leave a comment"
             className="mt-2 block w-full rounded-md border border-text-muted/60 bg-bg-secondary p-3 focus:border-accent focus:outline-1 focus:outline-accent" />
         </label>
+        {original && body !== original && <p className="text-xs text-text-secondary">
+          General comments you change or remove will stay in Diffity as private drafts.
+        </p>}
         {edit?.body && !current && <details className="text-sm">
           <summary className="cursor-pointer text-accent">
             {edit.revision === review.revision ? 'General comments changed.' : 'The PR changed.'} View your previous summary
@@ -196,25 +212,31 @@ export function FinishReview({ review, data, hasEdits, onViewSuggestion }: {
       </div>
       <div className="max-h-[25dvh] shrink-0 space-y-2 overflow-auto px-5 pb-3 empty:hidden [&_[role=alert]]:text-deleted">
         {body.length > 65536 && <p role="alert">Shorten the summary to 65,536 characters.</p>}
-        {!body.trim() && (event === 'REQUEST_CHANGES' || preview?.some(d => !d.anchor)) && <p>Enter a review summary.</p>}
+        {!body.trim() && event === 'REQUEST_CHANGES' && <p>Enter a review summary.</p>}
         {review.pendingReview && <p role="alert">Finish or discard your pending GitHub review first.</p>}
-        {(stale || changed) && <p role="alert">The PR or your drafts changed. Reopen the preview.</p>}
+        {changed && !stale && <p role="alert">Your drafts changed. Reopen the preview.</p>}
         {save.isPending && <p role="status"><ProgressLabel>Saving…</ProgressLabel></p>}
         {save.error && <p role="alert">{save.error.message}</p>}
-        {send.error && <p role="alert">{send.error.message}</p>}
-        {data.unconfirmed && <p role="alert">A previous submission was unconfirmed. Check GitHub before retrying.{' '}
-          <button className="text-accent hover:underline" disabled={busy} onClick={() => send.mutate({ allowRetry: true })}>
-            I checked GitHub and the review is missing. Allow retry
-          </button>
-        </p>}
+        {send.error && send.error.cause !== 409 && (!attempt || send.error.cause !== 502) && <p role="alert">{send.error.message}</p>}
+        {attempt && <div role="alert" className="space-y-2">
+          <p>Couldn’t confirm delivery. <a className="text-accent underline" href={review.url} target="_blank" rel="noreferrer">Check the review on GitHub</a>.</p>
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            <button className="text-accent hover:underline" disabled={busy} onClick={() => send.mutate({ attempt, result: 'posted' })}>
+              It’s on GitHub · Mark submitted
+            </button>
+            <button className="text-accent hover:underline" disabled={busy} onClick={() => send.mutate({ attempt, result: 'missing' })}>
+              It’s missing · Allow retry
+            </button>
+          </div>
+        </div>}
       </div>
       <footer className="flex shrink-0 justify-end gap-2 border-t border-text-muted/40 bg-bg-secondary px-5 py-3 font-semibold">
         <button disabled={busy} onClick={() => dialog.current?.close()}
           className="rounded-md border border-text-muted/50 bg-bg-tertiary px-3 py-1.5 hover:bg-hover">Cancel</button>
         <button className="rounded-md bg-accent px-4 py-1.5 text-bg hover:bg-accent-hover disabled:opacity-50"
-          disabled={!!blocked || busy || data.unconfirmed}
+          disabled={!!blocked || busy || !!attempt || !!data.submitting}
           onClick={() => send.mutate({ event, body, drafts: preview!.map(({ id, version }) => ({ id, version })) })}>
-          {send.isPending ? <ProgressLabel>Submitting…</ProgressLabel> : 'Submit review'}
+          {send.isPending || data.submitting ? <ProgressLabel>{attempt ? 'Saving…' : 'Submitting…'}</ProgressLabel> : 'Submit review'}
         </button>
       </footer>
     </dialog>

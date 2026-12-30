@@ -207,6 +207,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     thread.version = createHash('sha256').update(content).digest('hex');
   }
   const review = { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
+    ...(reviews.length ? { ownReviewUrls: reviews.filter(r => r.viewerDidAuthor).map(r => r.url) } : {}),
     state: snapshot.state, pendingReview: reviews.some(r => r.state === 'PENDING' && r.viewerDidAuthor),
     viewerDidAuthor: snapshot.viewerDidAuthor, baseBranch: snapshot.baseRefName, mergeable: snapshot.state === 'OPEN' ? snapshot.mergeable : null,
     head: snapshot.headRefOid, base: snapshot.baseRefOid, headRepository: snapshot.headRepository?.nameWithOwner,

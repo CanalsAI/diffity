@@ -44,8 +44,9 @@ import { OptionsMenu } from '../components/layout/options-menu';
 
 export { shouldRevalidate } from '../lib/view-mode';
 
-async function fetchReview(pr: string, signal: AbortSignal, current?: PublishedReview): Promise<PublishedReview> {
+async function fetchReview(pr: string, signal: AbortSignal, current?: PublishedReview, check = false): Promise<PublishedReview> {
   const params = new URLSearchParams({ pr });
+  if (check) params.set('check', '1');
   if (current) params.set('knownPatch', current.base + '..' + current.head);
   const next = await apiFetch<PublishedReviewResponse>('/api/github/published-review?' + params, { signal });
   if (next.patch !== null) return next;
@@ -340,25 +341,30 @@ class RevisionConflict extends Error {}
 
 export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   const viewport = useRef<DiffViewHandle>(null);
+  const client = useQueryClient();
+  const [changed, setChanged] = useState(false);
   const { data: review, refetch, error, isFetching } = useQuery({
     queryKey: ['published-review', loaderData.url],
     initialData: loaderData, staleTime: Infinity, gcTime: 0,
     queryFn: async ({ signal }): Promise<PublishedReview> => {
-      const next = await fetchReview(loaderData.url, signal, review);
+      const editing = hasOpenEditor();
+      const next = await fetchReview(loaderData.url, signal, review, editing);
+      if (next.revision !== review.revision && (editing || hasOpenEditor())) {
+        throw new RevisionConflict('The code changed. Finish or cancel your draft before refreshing the PR.');
+      }
       if (wouldDiscardDraft(next)) {
-        if (next.revision !== review.revision) {
-          throw new RevisionConflict('The code changed. Copy or cancel your draft before refreshing the PR.');
-        }
         throw new Error('A conversation changed. Finish or cancel your reply before refreshing the PR.');
       }
       viewport.current?.savePendingPosition();
+      if (!signal.aborted) setChanged(false);
       return next;
     },
   });
   const drafts = useMemo(() => new Map<string, unknown>(), [review.url, review.revision]);
+  function hasOpenEditor() {
+    return hasDraft(drafts) || !!document.querySelector('#finish-review[open]');
+  }
   function wouldDiscardDraft(next: PublishedReview): boolean {
-    // A new revision remounts the entire diff, including files scrolled out of view.
-    if (next.revision !== review.revision && (hasDraft(drafts) || document.querySelector('#finish-review[open]'))) return true;
     // A new reply can invalidate an edited suggestion even when the code is identical.
     return review.threads.some(thread => {
       const editing = [...drafts.keys()].some(key => key.startsWith('follow-up:' + thread.url + ':') && key.endsWith(':draft')) ||
@@ -378,7 +384,29 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
     viewport.current?.freezeScroll();
     viewport.current?.savePendingPosition();
   });
-  const stale = isFetching ? 'refreshing' : error instanceof RevisionConflict ? 'revision' : error ? 'failed' : null;
+  // Keep background checks independent of foreground refreshes and their disabled controls.
+  useEffect(() => {
+    if (hidden || changed || isFetching || error || review.state !== 'OPEN') return;
+    const controller = new AbortController();
+    const key = ['published-review', loaderData.url];
+    async function check() {
+      try {
+        if (document.hidden) return;
+        const next = await fetchReview(loaderData.url, controller.signal, review, true);
+        if (controller.signal.aborted || client.isFetching({ queryKey: key }) || client.getQueryData(key) !== review) return;
+        if (next.revision !== review.revision || next.state !== review.state) setChanged(true);
+        else if (!wouldDiscardDraft(next)) client.setQueryData(key, next);
+      } catch {
+        // A transient polling failure should not interrupt an open review.
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(check, 10_000);
+      }
+    }
+    let timer = window.setTimeout(check, 10_000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [client, loaderData.url, review, hidden, changed, isFetching, error]);
+
+  const stale = isFetching ? 'refreshing' : changed || error instanceof RevisionConflict ? 'revision' : error ? 'failed' : null;
   const conflict = review.mergeable === 'UNKNOWN' || review.mergeable === 'CONFLICTING';
   const resolution = useMutation({
     mutationKey: ['resolve-conflicts', review.url, conflict ? review.baseBranch : null],
@@ -389,20 +417,21 @@ export default function ReviewPage({ loaderData }: Route.ComponentProps) {
   return <ReviewSummaryProvider key={review.url}><CommentDraftContext value={drafts}>
     {/* Keep tracking outstanding requests across pushes to the same PR. */}
     <AgentReview review={review} hidden={hidden} stale={stale} onAnswered={refetch}>
-      <ReviewDiff hidden={hidden} key={review.revision} review={review} viewport={viewport}
+      <ReviewDiff hidden={hidden} key={review.revision} review={review} viewport={viewport} onChanged={() => setChanged(true)}
         conflict={conflict && <MergeConflict review={review} canResolve={review.viewerDidAuthor}
           resolution={resolution} refresh={hidden ? undefined : refetch} />}
         banner={isFetching ? (
           <span role="status" className="pointer-events-none absolute right-4 top-2 z-30 rounded bg-bg-secondary px-2 py-1 text-xs text-text-secondary">
             <ProgressLabel>Refreshing…</ProgressLabel>
           </span>
-        ) : error && <StaleDiffBanner message={error.message} onRefresh={() => void refetch()} />
+        ) : (changed || error) && <StaleDiffBanner message={error?.message ?? 'This PR has changed'} onRefresh={() => void refetch()} />
       } />
     </AgentReview>
   </CommentDraftContext></ReviewSummaryProvider>;
 }
 
-function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
+function ReviewDiff({ review, viewport, banner, conflict, hidden, onChanged }: {
+  onChanged: () => void;
   hidden: boolean;
   conflict: React.ReactNode;
   review: PublishedReview; viewport: React.RefObject<DiffViewHandle | null>; banner: React.ReactNode;
@@ -428,13 +457,21 @@ function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
     useMemo(() => placeThreads(files, review.threads, data?.drafts, previous), [files, review.threads, data?.drafts, previous]);
   const answers = useContext(AgentAnswers);
   const privateNotes = useMemo(() => privateConversations(reviewing, answers), [answers, reviewing]);
+  const archived = useMemo(() => {
+    if (!data) return [];
+    const visible = new Set(data.drafts.map(draft => draft.id));
+    return [...privateNotes.values()].flat().filter(({ anchor }) => {
+      const finding = anchor.reviewer?.finding;
+      return finding && !visible.has(finding.id);
+    });
+  }, [privateNotes, data]);
   const conversationPanel = useRef<HTMLDivElement>(null);
   const [panel, setPanel] = useState<'closed' | 'open' | 'history'>('closed');
   const openedConversation = panel !== 'closed';
   const showHistory = panel === 'history';
   const [openedEarlier, setOpenedEarlier] = useState(false);
   const questions = privateNotes.get(GENERAL_THREAD_FILE_PATH);
-  const conversationCount = conversation.length + earlier.length + generalDrafts.length + (questions?.length ?? 0);
+  const conversationCount = conversation.length + earlier.length + generalDrafts.length + archived.length + (questions?.length ?? 0);
   const viewedKey = 'diffity:pr-viewed:' + review.url;
   function initialViewed() {
     try {
@@ -530,7 +567,7 @@ function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
               {data?.run && ' · '}
               Private review
             </span>}
-            {reviewing && data && <FinishReview review={review} data={data} onViewSuggestion={viewSuggestion} hasEdits={() => !!drafts && hasDraft(drafts)} />}
+            {reviewing && data && <FinishReview review={review} data={data} onChanged={onChanged} onViewSuggestion={viewSuggestion} hasEdits={() => !!drafts && hasDraft(drafts)} />}
           </div>
           {conflict}
         </div>
@@ -543,6 +580,15 @@ function ReviewDiff({ review, viewport, banner, conflict, hidden }: {
           {reviewing ? <DraftCard /> : <PrActions />}
           <Discussion notes={questions} />
           {generalDrafts.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}
+          {!!archived.length && <details className="space-y-2">
+            <summary className="cursor-pointer text-sm">Earlier private conversations ({archived.length})</summary>
+            {archived.map(({ anchor, note, replies }) => <div key={note.id} className="space-y-2">
+              <p className="break-words text-sm text-text-secondary">
+                {anchor.start > 0 && anchor.path + ' · ' + anchor.start + ' · '}{anchor.reviewer?.finding?.body}
+              </p>
+              <PrivateConversation lines={anchor} note={note} replies={replies} />
+            </div>)}
+          </details>}
           {!!dismissed.length && <details className="space-y-2">
             <summary className="cursor-pointer text-sm">Dismissed drafts ({dismissed.length})</summary>
             {dismissed.map(draft => <DraftCard key={draft.id} draft={draft} notes={privateNotes.get(draft.id)} />)}

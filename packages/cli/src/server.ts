@@ -1,4 +1,4 @@
-import { allowReviewRetry, publishDrafts } from './submit-review.js';
+import { resolveSubmission, publishDrafts } from './submit-review.js';
 import { parsePublishedPr, PublishedRevisions } from './published-pr.js';
 import { earlierDrafts, reviewDrafts, saveDraft } from './review-drafts.js';
 import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, publishSuggestion } from './pr-requests.js';
@@ -501,11 +501,14 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             }
             try {
               const input = JSON.parse(await readBody(req));
-              if (input.allowRetry === true) {
-                allowReviewRetry(current.url, submit);
+              if (input.result === 'posted' || input.result === 'missing') {
+                resolveSubmission(current.url, submit, input.attempt, input.result);
               } else {
                 const review = await getPublishedReview(owner, repo, number);
-                if (!review.revision || review.url !== current.url) throw new Error('Refresh the PR before submitting.');
+                if (review.url !== current.url || review.revision !== submit || review.state !== 'OPEN') {
+                  sendError(res, 409, 'The PR changed or closed. Refresh before submitting.');
+                  return;
+                }
                 await publishDrafts(review, submit, input);
               }
               sendJson(res, reviewDrafts(current.url, submit));
@@ -602,7 +605,8 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             return;
           }
           const review = await getPublishedReview(owner, repo, number, undefined, load.knownPatch);
-          load.record(review);
+          // A background check must not switch the writable revision under an open editor.
+          if (!url.searchParams.has('check') || review.revision === publishedRevisions.get(pr)?.revision) load.record(review);
           sendJson(res, review);
           return;
         }

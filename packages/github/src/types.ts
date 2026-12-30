@@ -11,6 +11,7 @@ export interface ReviewDraft {
   anchor: ReviewAnchor | null;
   body: string;
   status: 'pending' | 'included' | 'dismissed';
+  locked?: boolean;
   restoreStatus?: 'pending' | 'included' | null;
   version: number;
 }
@@ -21,7 +22,8 @@ export interface EarlierDraft extends Pick<ReviewDraft, 'id' | 'source' | 'statu
 }
 
 export interface ReviewDrafts {
-  unconfirmed?: boolean;
+  submitting?: boolean;
+  unconfirmed?: string;
   earlierCount: number;
   run?: { round: number; complete: boolean };
   drafts: ReviewDraft[];

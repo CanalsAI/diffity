@@ -151,7 +151,8 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
   });
   const mutationKey = ['save-draft', url, key];
   const saving = useIsMutating({ mutationKey }) > 0;
-  const busy = saving || !!stale;
+  // Let the reviewer save an in-progress private draft before switching revisions.
+  const busy = saving || !!draft?.locked || (!!stale && !(stale === 'revision' && edit));
   function submit(status: ReviewDraft['status'], body = draft!.body) {
     if (busy || client.isMutating({ mutationKey })) return;
     // Capture the version with the text before the write queues behind other drafts.
@@ -161,7 +162,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
   }
   const error = save.error && <p role="alert" className="text-xs text-deleted">{save.error.message}</p>;
   if (answer && !edit) {
-    return answer.body ? <button className={secondary} onClick={() => setEdit({ body: answer.body })}>Draft from answer</button> : null;
+    return answer.body ? <button className={secondary} disabled={busy} onClick={() => setEdit({ body: answer.body })}>Draft from answer</button> : null;
   }
   const ask = !answer && reviewerAgentEnabled() && (!draft?.anchor || lines) && !asking &&
     <button className={secondary} disabled={busy} onClick={() => setAsking(true)}>Ask agent privately</button>;
@@ -186,7 +187,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
     </>;
   }
   if (!draft) return <div className="flex gap-2">
-    <button className={secondary} onClick={() => setEdit({ body: '' })}>Add general comment</button>{ask}
+    <button className={secondary} disabled={busy} onClick={() => setEdit({ body: '' })}>Add general comment</button>{ask}
   </div>;
   const { status, source, anchor } = draft;
   const included = status === 'included';
@@ -194,7 +195,7 @@ export function DraftCard({ draft, lines, onCancel, textareaRef, notes, answer }
     className="rounded-lg border border-border text-left font-sans [&.flash-thread]:animate-[flash-thread_1.5s_ease-out]">
     <CommentCard author={source === 'agent' ? { name: 'Workspace agent', type: 'agent' } : DEFAULT_AUTHOR}
       header={<span className="text-xs text-text-secondary">
-        {included ? 'Included in review' : status === 'dismissed' ? 'Dismissed' : 'Private draft'}
+        {draft.locked ? 'Pending submission' : included ? 'Included in review' : status === 'dismissed' ? 'Dismissed' : 'Private draft'}
         {anchor && <> · {!lines && anchor.path + ' · '}{anchor.side === 'old' ? 'L' : 'R'}{anchor.start}{anchor.end !== anchor.start && '–' + anchor.end}</>}
       </span>}>
       <div className="break-words"><MarkdownContent content={draft.body} /></div>
