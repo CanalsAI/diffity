@@ -100,6 +100,16 @@ test('local Resolve previews pending conversations and replies only to unchanged
   assert.throws(() => run('prepare-resolve', ...both), /Review changed/);
   run('reply', other.id, '--session', id, '--if-unchanged', target.version, '--body', 'Just the limit');
   assert.throws(() => run('prepare-resolve', ...scope), /Review changed/);
+
+  const updated = [pin(other.id), pin(question.id)].join(',');
+  const batch = JSON.parse(run('prepare-resolve', '--session', id, '--threads', updated));
+
+  assert.equal(batch.length, 2);
+  assert.deepEqual(batch.find((t: { id: string }) => t.id === other.id).comments, [
+    { author: 'user', body: 'What changed?' },
+    { author: 'agent', body: 'Just the limit' },
+  ]);
+
   const resolve = (version: string) => run('resolve', question.id, '--session', id, '--if-unchanged', version, '--summary', 'Increased');
   assert.throws(() => resolve(selected.version), /Thread changed/);
   const [reopened] = JSON.parse(run('prepare-resolve', '--session', id, '--threads', pin(question.id)));

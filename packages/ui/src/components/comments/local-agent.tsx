@@ -19,7 +19,11 @@ export const LocalAgent = createContext<{
 } | null>(null);
 
 function canAddress(thread: CommentThread) {
-  return !!thread.version && thread.status === 'open' && thread.comments.at(-1)?.author.type === 'user';
+  return !!thread.version && thread.status === 'open';
+}
+
+function expectsReply(thread: CommentThread) {
+  return thread.comments.at(-1)?.author.type === 'user';
 }
 
 function target({ id, version }: Pick<CommentThread, 'id' | 'version'>) {
@@ -82,9 +86,12 @@ function Review({ session, threads, hidden, saveComment, children }: ReviewProps
   const draft = useAgentInstructions();
   const mutationKey = ['local-agent', session];
   const { receipts, mark } = useReceipts(session);
-  const targets = threads.filter(canAddress).map(target);
-  const eligible = targets.filter(id => !receipts[id]);
-  const waiting = targets.some(id => receipts[id] && receipts[id].status !== 'unconfirmed');
+  const targets = threads.filter(canAddress);
+  const eligible = targets.filter(t => !receipts[target(t)]).map(target);
+  const waiting = targets.some(t => {
+    const receipt = receipts[target(t)];
+    return receipt && receipt.status !== 'unconfirmed' && expectsReply(t);
+  });
 
   function status(thread: CommentThread) {
     if (canAddress(thread)) return receipts[target(thread)]?.status;
@@ -138,7 +145,9 @@ export function LocalThreadStatus({ thread }: { thread: CommentThread }) {
   if (!state) return null;
   return <div role="status" className="flex items-center gap-2 px-4 pb-2 text-xs text-text-secondary">
     {state === 'unconfirmed' ? 'Delivery unconfirmed. Check the agent before sending again.'
-      : <AgentProgress queued={state === 'queued'}>{state === 'sending' ? 'Sending to workspace agent…' : undefined}</AgentProgress>}
+      : !expectsReply(thread) && state !== 'sending'
+        ? (state === 'queued' ? 'Queued' : 'Sent to agent')
+        : <AgentProgress queued={state === 'queued'}>{state === 'sending' ? 'Sending to workspace agent…' : undefined}</AgentProgress>}
     <OpenAgent />
   </div>;
 }
