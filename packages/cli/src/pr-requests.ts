@@ -7,7 +7,7 @@ interface RequestBody {
   instructions: string;
   threads?: PublishedThread[];
   followUp?: { replyTo: string; thread: PublishedThread; regenerate?: boolean };
-  selection?: { path: string; side: 'old' | 'new'; start: number; end: number; snippet: string; replyTo?: string; revision?: string };
+  selection?: { reviewer?: { finding?: { id: string; body: string } }; path: string; side: 'old' | 'new'; start: number; end: number; snippet: string; replyTo?: string; revision?: string };
 }
 
 export function createRequest(pr: string, head: string, { instructions, threads, selection, followUp }: RequestBody, revision?: string) {
@@ -45,9 +45,10 @@ export function createRequest(pr: string, head: string, { instructions, threads,
   }
   if (selection) {
     const { path, side, start, end, snippet, replyTo, revision } = selection;
+    const general = selection.reviewer && path === '__general__' && start === 0 && end === 0;
     if (threads || !instructions.trim() || typeof path !== 'string' || !path || typeof snippet !== 'string' ||
         (replyTo !== undefined && typeof replyTo !== 'string') || (revision !== undefined && typeof revision !== 'string') ||
-        !['old', 'new'].includes(side) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
+        !['old', 'new'].includes(side) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (!general && start < 1) || end < start) {
       throw new Error('Expected a selection and instructions.');
     }
     // Each question has its own answer, even for repeated selections of the same lines.

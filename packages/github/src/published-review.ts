@@ -118,6 +118,7 @@ const fields = {
 };
 interface Connections { comments: Page<Entry>; reviews: Page<Review>; reviewThreads: Page<Thread> }
 interface Pull extends Connections {
+  viewerDidAuthor: boolean;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   baseRefName: string;
@@ -157,7 +158,7 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   const revisions = 'baseRefOid headRefOid';
   const observedAt = Date.now();
   const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
-  const details = pull<Pull>([revisions, 'url title state mergeable baseRefName changedFiles headRefName headRepository { nameWithOwner }',
+  const details = pull<Pull>([revisions, 'url title state mergeable baseRefName changedFiles headRefName viewerDidAuthor headRepository { nameWithOwner }',
     connection('comments'), connection('reviews'), connection('reviewThreads')].join(' '));
   const [snapshot, early] = await Promise.all([details, knownPatch ? null : readPatch(endpoint, read, details)]);
   function all<K extends keyof Connections, T>(name: K, page: Page<T>) {
@@ -206,7 +207,9 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
     thread.version = createHash('sha256').update(content).digest('hex');
   }
   const review = { url: snapshot.url, title: snapshot.title, branch: snapshot.headRefName, fileCount: snapshot.changedFiles,
-    baseBranch: snapshot.baseRefName, mergeable: snapshot.state === 'OPEN' ? snapshot.mergeable : null,
+    ...(reviews.length ? { ownReviewUrls: reviews.filter(r => r.viewerDidAuthor).map(r => r.url) } : {}),
+    state: snapshot.state, pendingReview: reviews.some(r => r.state === 'PENDING' && r.viewerDidAuthor),
+    viewerDidAuthor: snapshot.viewerDidAuthor, baseBranch: snapshot.baseRefName, mergeable: snapshot.state === 'OPEN' ? snapshot.mergeable : null,
     head: snapshot.headRefOid, base: snapshot.baseRefOid, headRepository: snapshot.headRepository?.nameWithOwner,
     threads: discussion.sort((a, b) => a.comments[0].at.localeCompare(b.comments[0].at)) };
   if (diff === null) return { ...review, patch: null, revision: null };
@@ -215,13 +218,16 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
   return { ...review, patch, revision };
 }
-export async function getPublishedBlob(owner: string, repo: string, oid: string): Promise<string[] | null> {
+export async function getPublishedBlob(owner: string, repo: string, oid: string, read = publishedApi): Promise<string[] | null> {
   const query = `query($owner:String!, $repo:String!, $oid:String!) {
     repository(owner:$owner,name:$repo) { object(expression:$oid) { ... on Blob { text isTruncated } } }
   }`;
-  const response = await publishedApi('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
+  const response = await read('graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-f', 'oid=' + oid);
   const blob = JSON.parse(response).data.repository?.object;
-  return blob?.text != null && !blob.isTruncated ? blob.text.split('\n') : null;
+  if (blob?.text == null || blob.isTruncated) return null;
+  const lines: string[] = blob.text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
 }
 
 export type PublishedReviewResponse = Awaited<ReturnType<typeof getPublishedReview>>;

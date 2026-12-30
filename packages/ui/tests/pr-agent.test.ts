@@ -1,10 +1,17 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createRoutesStub } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PublishedReview } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
-import { addressReview, bulkTargetKey, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
+import { addressReview, answersUrl, reviewDraftsEnabled, bulkTargetKey, bulkThreads, completedReviewRequests, agentMessage, sendAgent, UnconfirmedDelivery } from '../src/lib/pr-agent';
+import ReviewPage from '../src/routes/pr';
 import { selectedLines } from '../src/lib/pr-review';
 
 const review: PublishedReview = {
+  viewerDidAuthor: true,
+  baseBranch: 'main', mergeable: 'MERGEABLE', headRepository: 'org/repo',
   url: 'https://github.com/org/repo/pull/1', title: 'Feature', branch: 'feature', fileCount: 1,
   base: 'b', head: 'a', revision: 'a', patch: '', threads: [],
 };
@@ -39,6 +46,20 @@ function workspace() {
   vi.stubGlobal('location', new URL('https://1234--one.example.com/pr?workspaceAgent=1'));
   return { host, parent, browser };
 }
+
+it.each([true, false])('shows private review only on someone else’s PR (viewerDidAuthor=%s)', viewerDidAuthor => {
+  workspace();
+  vi.stubGlobal('document', { ...document, documentElement: { getAttribute: () => null } });
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  const App = createRoutesStub([{ id: 'pr', path: '/', Component: ReviewPage }]);
+  const loaderData = { pr: { ...review, fileCount: 0, viewerDidAuthor } };
+
+  const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+    createElement(App, { hydrationData: { loaderData } })));
+
+  expect(page).toContain('Conversation');
+  expect(page.includes('Private review')).toBe(!viewerDidAuthor);
+});
 
 it('accepts only a matching receipt from the same workspace host', async () => {
   const { host, parent, browser } = workspace();
@@ -96,6 +117,33 @@ it('sends selected lines as their own private request', async () => {
 
   await addressReview(review, { ...selection, snippet: 'ä'.repeat(5000) }, 'Why?');
   expect(parent.postMessage.mock.calls[2][0]).toMatchObject({ request: 'question', message: '' });
+});
+
+it('keeps reviewer questions off the author channel even on older hosts', async () => {
+  const { host, parent, browser } = workspace();
+  const other = { ...review, viewerDidAuthor: false };
+  const selection = { file: 'a.ts', path: 'a.ts', side: 'new' as const, start: 1, end: 1, snippet: 'return;',
+    reviewer: { finding: { id: 'one', body: 'Early return' } } };
+  const save = vi.fn(async () => Response.json({ id: 'question' }));
+  vi.stubGlobal('fetch', save);
+
+  await expect(addressReview(other, selection, 'Why?')).rejects.toThrow(/supported workspace/);
+  expect(save).not.toHaveBeenCalled();
+  expect(parent.postMessage).not.toHaveBeenCalled();
+
+  location.search = '?reviewHistory=1&reviewerAgent=1';
+  expect(reviewDraftsEnabled()).toBe(false);
+  expect(answersUrl(review)).toContain('reviewHistory=1');
+  expect(answersUrl(other)).not.toContain('reviewHistory=1');
+  await expect(addressReview(other, [], 'Fix it')).rejects.toThrow(/unavailable/);
+  await expect(addressReview(review, selection, 'Why?')).rejects.toThrow(/unavailable/);
+  parent.postMessage.mockImplementation(({ requestId }) => {
+    const data = { source: 'diffity-host', kind: 'reviewer-agent-result', requestId, status: 'sent' };
+    browser.dispatchEvent(Object.assign(new Event('message'), { source: parent, origin: host, data }));
+  });
+  await addressReview(other, selection, 'Why?');
+
+  expect(parent.postMessage.mock.calls[0][0].kind).toBe('reviewer-agent-request');
 });
 
 it('addresses open human and Bugbot threads but skips general, own, resolved and outdated comments', () => {

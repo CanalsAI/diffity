@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getPublishedReview, matchesPublishedRepository } from '../src/published-review.js';
+import { getPublishedBlob, getPublishedReview, matchesPublishedRepository } from '../src/published-review.js';
+
+test('published blobs preserve blank lines without inventing one at EOF', async () => {
+  const lines = (text: string) => getPublishedBlob('org', 'repo', '1234', async () =>
+    JSON.stringify({ data: { repository: { object: { text, isTruncated: false } } } }));
+
+  assert.deepEqual(await lines('first\n\ncontext\nfirst\n'), ['first', '', 'context', 'first']);
+  assert.deepEqual(await lines('first\n\n'), ['first', '']);
+  assert.deepEqual(await lines('first'), ['first']);
+  assert.deepEqual(await lines(''), []);
+});
 
 test('a renamed checkout must still resolve to the published repository or its fork', async () => {
   const read = async (...args: string[]) => {
@@ -18,7 +28,7 @@ function page<T>(nodes: T[], endCursor: string | null = null) {
 
 const revision = { headRefOid: 'head', baseRefOid: 'base' };
 const initial = {
-  ...revision, url: 'https://github.com/org/repo/pull/1', title: 'Title', headRefName: 'feature', changedFiles: 1,
+  ...revision, viewerDidAuthor: false, url: 'https://github.com/org/repo/pull/1', title: 'Title', headRefName: 'feature', changedFiles: 1,
   comments: page([]), reviews: page([]), reviewThreads: page([]),
 };
 const response = (pullRequest: object) => JSON.stringify({ data: { repository: { pullRequest } } });
@@ -30,6 +40,7 @@ test('starts the patch with the PR details and accepts an unchanged patch', asyn
   const read = async (...args: string[]) => {
     if (args[0] === 'graphql') {
       if (!args[2].includes('changedFiles')) return response(revision);
+      assert.match(args[2], /headRefName viewerDidAuthor/);
       fetchingDetails = true;
       await Promise.resolve();
       fetchingDetails = false;
@@ -46,6 +57,7 @@ test('starts the patch with the PR details and accepts an unchanged patch', asyn
 
   const review = await getPublishedReview('org', 'repo', 1, read);
 
+  assert.equal(review.viewerDidAuthor, false);
   assert.equal(review.patch, 'old patch\n\nsecond hunk');
 });
 
