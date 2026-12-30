@@ -311,3 +311,16 @@ test('confirming a review after restart only consumes intact general comments fr
   assert.deepEqual(reviewDrafts(url, revision).drafts.map(d => [d.id, d.status, !!d.locked]),
     [[edited, 'pending', false], [later, 'included', false]]);
 });
+
+test('a shorter draft stays pending when only the longer comment containing it was posted', async () => {
+  const target = { ...review, url: pr + '104', state: 'OPEN' as const, viewerDidAuthor: false, pendingReview: false };
+  const { url, revision } = target;
+  const body = 'Check the API.\n\nCheck retries.\n\nCheck errors.';
+  const short = saveDraft(url, revision, { body: 'Check retries.', anchor: null });
+  const long = saveDraft(url, revision, { body, anchor: null });
+  const drafts = [short, long].map(id => ({ id, version: 1 }));
+
+  await publishDrafts(target, revision, { body, event: 'COMMENT', drafts }, async () => {});
+
+  assert.deepEqual(reviewDrafts(url, revision).drafts.map(d => [d.id, d.status]), [[short, 'pending']]);
+});

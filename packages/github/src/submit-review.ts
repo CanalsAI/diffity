@@ -10,7 +10,9 @@ type PostedReview = {
   commit: { oid: string } | null; comments: { totalCount: number };
 };
 type PostedThread = {
-  path: string; line: number; startLine: number | null; diffSide: string; startDiffSide: string | null;
+  path: string; line: number | null; originalLine: number | null;
+  startLine: number | null; originalStartLine: number | null;
+  subjectType: string; isOutdated: boolean; diffSide: string; startDiffSide: string | null;
   comments: { nodes: { body: string; pullRequestReview: { url: string } }[] };
 };
 
@@ -32,7 +34,8 @@ async function confirmReview(pr: string, head: string, input: ReviewSubmission, 
     repository(owner:$owner,name:$repo) { pullRequest(number:$pr) {
       reviews(last:5) { nodes { url viewerDidAuthor state body commit { oid } comments { totalCount } } }
       reviewThreads(last:${Math.min(100, inline.length + 5)}) { nodes {
-        path line startLine diffSide startDiffSide comments(first:1) { nodes { body pullRequestReview { url } } }
+        path line originalLine startLine originalStartLine subjectType diffSide isOutdated startDiffSide
+        comments(first:1) { nodes { body pullRequestReview { url } } }
       } }
     } }
   }`;
@@ -46,6 +49,13 @@ async function confirmReview(pr: string, head: string, input: ReviewSubmission, 
         r.commit?.oid === head && r.state === states[input.event] && r.body === input.body && r.comments.totalCount === inline.length);
       if (matches.length !== 1) continue;
       const threads = (pull.reviewThreads.nodes as PostedThread[]).filter(t => t.comments.nodes[0]?.pullRequestReview?.url === matches[0].url);
+      // A current left-side thread can omit line; originalLine is the anchor GitHub kept.
+      for (const thread of threads) {
+        if (thread.subjectType === 'LINE' && thread.diffSide === 'LEFT' && !thread.isOutdated) {
+          thread.line ??= thread.originalLine;
+          thread.startLine ??= thread.originalStartLine;
+        }
+      }
       if (threads.length === inline.length && inline.every(({ body, anchor }) => {
         const side = anchor.side === 'old' ? 'LEFT' : 'RIGHT';
         const i = threads.findIndex(t => t.path === anchor.path && t.diffSide === side && t.line === anchor.end &&

@@ -109,9 +109,12 @@ export function completeReview(id: string) {
   if (!changed.changes) throw new Error('Review not found in this checkout');
 }
 
+// Allow for a 45s GitHub write, three confirmation reads and process delays.
+export const submissionTimeoutSeconds = 120;
+
 function pendingSubmission(pr: string, revision: string) {
   const row = getDb().prepare<[string, string], { drafts: string; unconfirmed: string | null }>(`
-    SELECT drafts, CASE WHEN started < unixepoch() - 60 THEN attempt END AS unconfirmed
+    SELECT drafts, CASE WHEN started < unixepoch() - ${submissionTimeoutSeconds} THEN attempt END AS unconfirmed
     FROM pr_submissions WHERE pr = ? AND revision = ? AND started IS NOT NULL`).get(pr, revision);
   if (!row) return;
   const drafts: [string, number, string][] = JSON.parse(row.drafts);

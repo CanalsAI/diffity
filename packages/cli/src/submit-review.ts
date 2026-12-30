@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { submitReview, UnconfirmedReview, type PublishedReview, type ReviewSubmission } from '@diffity/github';
 import { parseDiff } from '@diffity/parser';
 import { getDb } from './db.js';
-import { reviewDrafts } from './review-drafts.js';
+import { reviewDrafts, submissionTimeoutSeconds } from './review-drafts.js';
 
 type Target = Pick<PublishedReview, 'url' | 'head' | 'revision' | 'patch' | 'viewerDidAuthor' | 'pendingReview' | 'state' | 'ownReviewUrls'>;
 
@@ -10,7 +10,7 @@ export function resolveSubmission(pr: string, revision: string, attempt: string,
   const db = getDb();
   db.transaction(() => {
     const row = db.prepare(`SELECT drafts FROM pr_submissions WHERE pr = ? AND revision = ? AND attempt = ?
-      AND started IS NOT NULL AND (? OR started < unixepoch() - 60)`)
+      AND started IS NOT NULL AND (? OR started < unixepoch() - ${submissionTimeoutSeconds})`)
       .get(pr, revision, attempt, Number(result === 'confirmed')) as { drafts: string } | undefined;
     if (!row) throw new Error('The submission changed. Reopen the preview.');
     if (result === 'missing') {
@@ -47,7 +47,9 @@ export async function publishDrafts(review: Target, revision: string, input: Rev
     }
     // General drafts share one editable summary. Only consume each unchanged block once.
     const remaining = ['\n\n' + body.trim() + '\n\n'];
-    const outcomes = included.map(({ id, version, anchor, body }) => {
+    // Match the full comment before a shorter draft can consume one of its paragraphs.
+    const longestFirst = [...included].sort((a, b) => b.body.length - a.body.length);
+    const outcomes = longestFirst.map(({ id, version, anchor, body }) => {
       if (anchor) return [id, version, 'submitted'];
       const block = '\n\n' + body + '\n\n';
       const index = remaining.findIndex(part => part.includes(block));
@@ -81,7 +83,7 @@ export async function publishDrafts(review: Target, revision: string, input: Rev
     await send(pr, head, input, inline, review.ownReviewUrls ?? []);
   } catch (error) {
     if (error instanceof UnconfirmedReview) {
-      // Checks finished. Only an interrupted process needs the one-minute timeout.
+      // Checks finished. Only an interrupted process needs the timeout.
       db.prepare('UPDATE pr_submissions SET started = 0 WHERE pr = ? AND revision = ? AND attempt = ?').run(pr, revision, attempt);
     } else {
       db.prepare('DELETE FROM pr_submissions WHERE pr = ? AND revision = ? AND attempt = ?').run(pr, revision, attempt);
