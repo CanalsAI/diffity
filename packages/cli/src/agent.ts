@@ -121,6 +121,7 @@ Examples:
     .requiredOption('--pr <url>', 'Full GitHub pull request URL')
     .requiredOption('--head <sha>', 'Expected published head commit')
     .requiredOption('--round <number>', 'Review round, starting at 1')
+    .option('--include-patch', 'Include the full published diff in the JSON response')
     .action(async opts => {
       try {
         const remote = detectRemote();
@@ -133,7 +134,9 @@ Examples:
           throw new Error('This PR does not belong to this checkout');
         }
         if (review.patch === null) throw new Error('Could not load published diff');
-        console.log(JSON.stringify(startReview(review, opts.head, Number(opts.round))));
+        if (review.partial) throw new Error('GitHub only provided a partial diff. Cannot review this PR.');
+        const run = startReview(review, opts.head, Number(opts.round));
+        console.log(JSON.stringify(opts.includePatch ? { ...run, patch: review.patch } : run));
       } catch (error) {
         agent.error((error as Error).message);
       }

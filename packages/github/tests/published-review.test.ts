@@ -61,6 +61,23 @@ test('starts the patch with the PR details and accepts an unchanged patch', asyn
   assert.equal(review.patch, 'old patch\n\nsecond hunk');
 });
 
+test('different blob abbreviation lengths keep the same revision and preserve the original patch', async () => {
+  const short = 'index 0985951e82fa..d2439aa2255d 100644';
+  const long = 'index 0985951e82fa8..d2439aa2255dc 100644';
+  const load = (header: string, content = short) => getPublishedReview('org', 'repo', 1, async (...args) => {
+    if (args[0] === 'graphql') return response(initial);
+    const index = args.includes('If-None-Match: "first"') ? short : header;
+    return earlyPatch.replace('old patch', index + '\n@@ -0,0 +1 @@\n+' + content);
+  });
+
+  const first = await load(short);
+  const second = await load(long);
+
+  assert.equal(second.revision, first.revision);
+  assert.ok(second.patch?.startsWith(long));
+  assert.notEqual((await load(short, long)).revision, first.revision);
+});
+
 test('rejects a patch fetched before a push even when both PR queries saw the new commit', async () => {
   const read = async (...args: string[]) => {
     if (args[0] === 'graphql') return response(initial);
@@ -196,6 +213,7 @@ test('previews available file patches when GitHub rejects an oversized diff', as
 
   const review = await getPublishedReview('org', 'repo', 1, read);
 
+  assert.equal(review.partial, true);
   assert.equal(review.fileCount, 301);
   assert.equal(review.patch, [
     'diff --git "a/new file.ts" "b/new file.ts"\n--- /dev/null\n@@ -0,0 +1 @@\n+hello',
