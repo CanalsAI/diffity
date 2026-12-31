@@ -27,6 +27,12 @@ interface PullFile {
 
 const diffHeader = 'Accept: application/vnd.github.diff';
 
+// GitHub can abbreviate the same blob IDs differently on consecutive reads.
+// Keep the original IDs for blob lookups. Only normalize index headers for comparison.
+function comparablePatch(patch: string) {
+  return patch.replace(/^index ([0-9a-f]{7})[0-9a-f]*\.\.([0-9a-f]{7})[0-9a-f]*(?= |$)/gm, 'index $1..$2');
+}
+
 function parsePatchResponse(response: string) {
   const separator = /\r?\n\r?\n/.exec(response);
   if (!separator) return null;
@@ -34,7 +40,7 @@ function parsePatchResponse(response: string) {
   return { patch: response.slice(separator.index + separator[0].length), etag };
 }
 
-async function readPatch(endpoint: string, read: typeof publishedApi, snapshot?: Promise<Pull>): Promise<{ patch: string; etag?: string }> {
+async function readPatch(endpoint: string, read: typeof publishedApi, snapshot?: Promise<Pull>): Promise<{ patch: string; etag?: string; partial?: boolean }> {
   try {
     if (snapshot) {
       const early = parsePatchResponse(await read('-H', diffHeader, '--include', endpoint));
@@ -65,13 +71,14 @@ async function readPatch(endpoint: string, read: typeof publishedApi, snapshot?:
     if (status === 'renamed') header.push('rename from ' + JSON.stringify(from), 'rename to ' + JSON.stringify(filename));
     patches.push(...header, patch);
   }
-  return { patch: patches.join('\n') };
+  return { patch: patches.join('\n'), partial: true };
 }
 
 async function unchangedPatch(endpoint: string, etag: string, patch: string, read: typeof publishedApi) {
   try {
     const response = await read('-H', diffHeader, '-H', 'If-None-Match: ' + etag, '--include', endpoint);
-    return parsePatchResponse(response)?.patch === patch;
+    const current = parsePatchResponse(response);
+    return current !== null && comparablePatch(current.patch) === comparablePatch(patch);
   } catch (error) {
     // gh exits with status 1 even for a successful conditional read.
     if (/^HTTP\/[\d.]+ 304\b/.test((error as { stdout?: string }).stdout ?? '')) return true;
@@ -215,8 +222,8 @@ export async function getPublishedReview(owner: string, repo: string, number: nu
   if (diff === null) return { ...review, patch: null, revision: null };
   const { patch } = diff;
   // The target branch can advance without changing the PR's diff.
-  const revision = createHash('sha256').update(snapshot.headRefOid).update(patch).digest('hex');
-  return { ...review, patch, revision };
+  const revision = createHash('sha256').update(snapshot.headRefOid).update(comparablePatch(patch)).digest('hex');
+  return { ...review, patch, revision, ...(diff.partial && { partial: true }) };
 }
 export async function getPublishedBlob(owner: string, repo: string, oid: string, read = publishedApi): Promise<string[] | null> {
   const query = `query($owner:String!, $repo:String!, $oid:String!) {
