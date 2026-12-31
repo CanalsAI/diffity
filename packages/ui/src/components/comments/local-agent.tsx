@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { reviewHost } from '../../hooks/use-review-host';
 import type { CommentActions } from '../../hooks/use-comment-actions';
 import { sendWorkspaceAgent, UnconfirmedDelivery } from '../../lib/pr-agent';
-import { AgentInstructionsDialog, AgentProgress, OpenAgent, useAgentInstructions } from './agent-actions';
+import { AgentInstructionsDialog, AgentProgress, OpenAgent, reportBulkSent, useAgentInstructions } from './agent-actions';
 import { DEFAULT_AUTHOR, type CommentThread, type LineSelection } from './types';
 
 export type LocalTarget = (LineSelection & { anchorContent?: string }) | CommentThread;
@@ -126,6 +126,7 @@ function Review({ session, threads, hidden, saveComment, children }: ReviewProps
     try {
       await mutateAsync(message);
       if (draft.dialog.current?.open) draft.close();
+      if ('threads' in message) reportBulkSent();
     } catch (err) {
       if (err instanceof UnconfirmedDelivery && draft.dialog.current?.open) draft.close();
       if (!draft.dialog.current?.open) toast.error(err instanceof Error ? err.message : String(err));

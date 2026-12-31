@@ -1,4 +1,4 @@
-import { AgentInstructionsDialog, useAgentInstructions } from './agent-actions';
+import { AgentInstructionsDialog, reportBulkSent, useAgentInstructions } from './agent-actions';
 import { createContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PublishedReview } from '@diffity/github';
@@ -91,7 +91,7 @@ export function AgentReview({ review, hidden, stale, onAnswered, children }: {
     mutationKey: ['address-all', url],
     mutationFn: (text: string) => addressReview(review, threads, text.trim()),
     onSettled: () => client.invalidateQueries({ queryKey: [url] }),
-    onSuccess: close,
+    onSuccess: () => { close(); reportBulkSent(); },
     onError: open,
   });
   useEffect(() => {
