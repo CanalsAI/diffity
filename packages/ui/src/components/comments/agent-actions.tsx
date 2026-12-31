@@ -10,6 +10,11 @@ export function OpenAgent() {
     window.parent.postMessage({ source: 'diffity', kind: 'open-agent' }, host.origin)}>Open agent</button>;
 }
 
+export function reportBulkSent() {
+  const host = reviewHost();
+  if (host) window.parent.postMessage({ source: 'diffity', kind: 'bulk-sent' }, host.origin);
+}
+
 export function AgentProgress({ children, queued }: { children?: string; queued?: boolean }) {
   return <ProgressLabel>{queued && 'Queued · '}{children ?? 'Waiting for the agent’s reply here…'}</ProgressLabel>;
 }
