@@ -1,13 +1,14 @@
 import { publishDrafts, resolveSubmission } from '../src/submit-review.js';
-import { UnconfirmedReview } from '@diffity/github';
+import { getPublishedReview, UnconfirmedReview } from '@diffity/github';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { UnconfirmedComment } from '@diffity/github';
-import { startReview, recordFinding, completeReview, earlierDrafts, reviewDrafts, saveDraft } from '../src/review-drafts.js';
+import { useStoredRevision, startReview, recordFinding, completeReview, earlierDrafts, reviewDrafts, saveDraft } from '../src/review-drafts.js';
 import { closeDb, getDb } from '../src/db.js';
 import { answerRequest, createRequest, dismissSuggestion, getAnswers, publishSuggestion, readRequest } from '../src/pr-requests.js';
 
@@ -380,4 +381,76 @@ test('a shorter draft stays pending when only the longer comment containing it w
   await publishDrafts(target, revision, { body, event: 'COMMENT', drafts }, async () => {});
 
   assert.deepEqual(reviewDrafts(url, revision).drafts.map(d => [d.id, d.status]), [[short, 'pending']]);
+});
+
+test('normalizing blob abbreviations keeps drafts, runs, and submission locks on the same patch', async () => {
+  const url = 'https://github.com/example/project/pull/270';
+  const indexed = [
+    'diff --git a/app.ts b/app.ts',
+    'index 0985951e82fa..d2439aa2255d 100644',
+    '--- a/app.ts',
+    '+++ b/app.ts',
+    '@@ -1 +1 @@',
+    '-old',
+    '+new',
+  ].join('\n');
+  const longer = indexed.replace('0985951e82fa..d2439aa2255d', '0985951e82fa8..d2439aa2255dc');
+  const load = (body: string) => {
+    const pull = {
+      headRefOid: head, baseRefOid: 'b'.repeat(40), viewerDidAuthor: false, url, title: 'Title', state: 'OPEN',
+      headRefName: 'feature', changedFiles: 1, mergeable: 'MERGEABLE', baseRefName: 'main',
+      comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      reviews: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+    };
+    return getPublishedReview('example', 'project', 270, async (...args: string[]) => args[0] === 'graphql'
+      ? JSON.stringify({ data: { repository: { pullRequest: pull } } })
+      : args.includes('--include') ? 'HTTP/2.0 200 OK\r\n\r\n' + body : body);
+  };
+
+  const loaded = await load(indexed);
+  assert.equal(loaded.patch, indexed);
+  assert.ok(loaded.revision);
+  const legacy = createHash('sha256').update(head).update(loaded.patch).digest('hex');
+  assert.notEqual(loaded.revision, legacy);
+  const again = await load(longer);
+  assert.equal(again.revision, loaded.revision);
+  assert.notEqual(again.patch, indexed);
+
+  const started = startReview({ url, head, patch: indexed, revision: legacy }, head, 1);
+  const finding = recordFinding(started.id, { body: 'Check the hash' });
+  getDb().prepare("UPDATE pr_review_drafts SET status = 'submitted' WHERE id = ?").run(finding);
+  saveDraft(url, legacy, { body: 'Manual note', anchor: null });
+  getDb().prepare('INSERT INTO pr_submissions (pr, revision, digest, started, attempt, drafts) VALUES (?, ?, ?, unixepoch(), ?, ?)')
+    .run(url, legacy, 'digest', 'attempt-1', '[]');
+  saveDraft(url, 'e'.repeat(64), { body: 'Older diff', anchor: null });
+
+  assert.throws(() => startReview({ url, head, patch: indexed + '\n', revision: loaded.revision! }, head, 1), /new review round/);
+  const adopted = useStoredRevision({ url, head, patch: indexed, revision: loaded.revision! });
+  assert.equal(adopted.revision, legacy);
+  const current = reviewDrafts(url, adopted.revision);
+  assert.equal(current.submitting, true);
+  assert.equal(current.earlierCount, 1);
+  assert.equal(current.run?.round, 1);
+  assert.deepEqual(current.drafts.map(d => d.body), ['Manual note']);
+  assert.equal(reviewDrafts(url, loaded.revision!).drafts.length, 0);
+
+  const resumed = startReview({ url, head, patch: indexed, revision: loaded.revision! }, head, 1);
+  assert.equal(resumed.revision, legacy);
+  assert.equal(resumed.id, started.id);
+  assert.equal(resumed.complete, false);
+  assert.deepEqual(resumed.findings, [{ anchor: null, body: 'Check the hash', status: 'submitted' }]);
+  const continued = startReview({ url, head, patch: longer, revision: again.revision! }, head, 1);
+  assert.equal(continued.revision, legacy);
+  assert.equal(continued.id, started.id);
+  assert.equal(reviewDrafts(url, continued.revision).submitting, true);
+
+  const next = startReview({ url, head, patch: indexed, revision: loaded.revision! }, head, 2);
+  assert.equal(next.revision, legacy);
+  assert.deepEqual(next.findings, [{ anchor: null, body: 'Check the hash', status: 'submitted' }]);
+  const target = { ...adopted, state: 'OPEN' as const, viewerDidAuthor: false, pendingReview: false };
+  const [note] = current.drafts;
+  await assert.rejects(publishDrafts(target, adopted.revision, {
+    body: 'Manual note', event: 'COMMENT', drafts: [{ id: note.id, version: note.version }],
+  }, async () => { throw new Error('should not send'); }), /awaiting confirmation/);
 });

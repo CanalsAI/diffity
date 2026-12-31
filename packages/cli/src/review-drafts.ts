@@ -9,12 +9,30 @@ type Range = {
   newStart: number; newCount: number; new?: string[];
 };
 type Run = { id: string; pr: string; revision: string; round: number; ranges: string | null };
+type StoredReview = { url: string; head: string; patch: string | null; revision: string | null };
+
+// Revisions saved before index lines were normalized hashed the head and the raw patch.
+export function useStoredRevision<T extends StoredReview>(review: T): T {
+  if (review.patch === null || review.revision === null) return review;
+  const legacy = createHash('sha256').update(review.head).update(review.patch).digest('hex');
+  if (legacy === review.revision) return review;
+  const db = getDb();
+  const alias = db.prepare('SELECT stored FROM pr_revision_aliases WHERE pr = ? AND revision = ?')
+    .pluck().get(review.url, review.revision) as string | undefined;
+  if (alias) return { ...review, revision: alias };
+  const stored = db.prepare('SELECT 1 FROM pr_review_drafts WHERE pr = ? AND revision = ? LIMIT 1').get(review.url, legacy)
+    ?? db.prepare('SELECT 1 FROM pr_review_runs WHERE pr = ? AND revision = ? LIMIT 1').get(review.url, legacy)
+    ?? db.prepare('SELECT 1 FROM pr_submissions WHERE pr = ? AND revision = ? LIMIT 1').get(review.url, legacy);
+  if (!stored) return review;
+  db.prepare('INSERT OR IGNORE INTO pr_revision_aliases (pr, revision, stored) VALUES (?, ?, ?)').run(review.url, review.revision, legacy);
+  return { ...review, revision: legacy };
+}
 
 export function startReview(review: Pick<PublishedReview, 'url' | 'head' | 'revision' | 'patch'>, head: string, round: number) {
   if (review.head !== head) throw new Error('The PR head changed. Start a new review on the latest commit.');
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('Expected a positive review round');
   const db = getDb();
-  const { url: pr, revision } = review;
+  const { url: pr, revision } = useStoredRevision(review);
   const run = db.transaction(() => {
     const last = db.prepare(`SELECT id, revision, round, ranges IS NULL AS complete,
       json_type(ranges, '$[0].new') IS NULL AND ranges != '[]' AS missingLines

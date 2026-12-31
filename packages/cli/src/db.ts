@@ -108,6 +108,13 @@ function migrateDb(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS pr_drafts_by_revision ON pr_review_drafts(pr, revision);
 
+    CREATE TABLE IF NOT EXISTS pr_revision_aliases (
+      pr TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      stored TEXT NOT NULL,
+      PRIMARY KEY (pr, revision)
+    );
+
     CREATE TABLE IF NOT EXISTS pr_requests (
       request TEXT NOT NULL,
       item INTEGER NOT NULL,

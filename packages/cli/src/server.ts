@@ -1,6 +1,6 @@
 import { resolveSubmission, publishDrafts } from './submit-review.js';
 import { parsePublishedPr, PublishedRevisions } from './published-pr.js';
-import { earlierDrafts, reviewDrafts, saveDraft } from './review-drafts.js';
+import { earlierDrafts, reviewDrafts, saveDraft, useStoredRevision } from './review-drafts.js';
 import { cancelRequest, confirmDelivery, createRequest, dismissSuggestion, getAnswers, pendingAnswers, publishSuggestion } from './pr-requests.js';
 import {
   createServer,
@@ -504,7 +504,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
               if (input.result === 'posted' || input.result === 'missing') {
                 resolveSubmission(current.url, submit, input.attempt, input.result);
               } else {
-                const review = await getPublishedReview(owner, repo, number);
+                const review = useStoredRevision(await getPublishedReview(owner, repo, number));
                 if (review.url !== current.url || review.revision !== submit || review.state !== 'OPEN') {
                   sendError(res, 409, 'The PR changed or closed. Refresh before submitting.');
                   return;
@@ -604,7 +604,7 @@ export function startServer(options: ServerOptions): Promise<ServerResult> {
             sendJson(res, await getPublishedBlob(owner, repo, blob));
             return;
           }
-          const review = await getPublishedReview(owner, repo, number, undefined, load.knownPatch);
+          const review = useStoredRevision(await getPublishedReview(owner, repo, number, undefined, load.knownPatch));
           // A background check must not switch the writable revision under an open editor.
           if (!url.searchParams.has('check') || review.revision === publishedRevisions.get(pr)?.revision) load.record(review);
           sendJson(res, review);
